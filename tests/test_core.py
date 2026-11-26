@@ -211,6 +211,91 @@ def test_pct_and_units_formatting():
     assert fmt_units(0) == "—" and fmt_units(2.5) == "2.5"
 
 
+# ------------------------------------------------------------ trade fees (checked by hand)
+@pytest.mark.parametrize("amount, rate, commission, sebon, total", [
+    (50_000, 0.0036, 180.00, 7.50, 212.50),          # 100 x 500, top of the first slab
+    (1_20_000, 0.0033, 396.00, 18.00, 439.00),       # 200 x 600
+    (200, 0.0036, 10.00, 0.03, 35.03),               # 0.72 commission -> Rs. 10 minimum
+    (25_00_000, 0.0027, 6_750.00, 375.00, 7_150.00),  # 25 lakh, fourth slab
+])
+def test_trade_fees_match_hand_calculation(amount, rate, commission, sebon, total):
+    from nepse import fees
+    f = fees.trade_fees(amount)
+    assert f.commission_rate == rate
+    assert f.commission == pytest.approx(commission)
+    assert f.sebon_fee == pytest.approx(sebon)
+    assert f.dp_charge == 25
+    assert f.total == pytest.approx(total)
+
+
+def test_trade_fees_reject_zero_amount():
+    from nepse import fees
+    with pytest.raises(ValueError):
+        fees.trade_fees(0)
+
+
+# ------------------------------------------------------------ CGT estimate (checked by hand)
+def test_cgt_estimate_splits_lots_by_holding_period():
+    tx = tx_frame([(1, "2024-01-01", "NABIL", "BUY", 100, 500, 0),    # held 609 days -> long term
+                   (2, "2025-06-01", "NABIL", "BUY", 100, 600, 0),    # held 92 days  -> short term
+                   (3, "2025-09-01", "NABIL", "SELL", 150, 700, 0)])  # proceeds 1,05,000
+    r = portfolio.compute_positions(tx).realized.iloc[0]
+    assert r["gain_long"] == pytest.approx(20_000)    # 100 x 700 - 50,000
+    assert r["gain_short"] == pytest.approx(5_000)    # 50 x 700 - 50 x 600
+    assert r["realized_pl"] == pytest.approx(25_000)
+    assert r["est_cgt"] == pytest.approx(1_375)       # 20,000 x 5% + 5,000 x 7.5%
+
+
+def test_cgt_estimate_ignores_the_losing_part():
+    tx = tx_frame([(1, "2023-01-01", "NTC", "BUY", 10, 100, 0),       # long, gain +1,000
+                   (2, "2025-06-01", "NTC", "BUY", 10, 300, 0),       # short, loss -1,000
+                   (3, "2025-09-01", "NTC", "SELL", 20, 200, 0)])
+    r = portfolio.compute_positions(tx).realized.iloc[0]
+    assert r["realized_pl"] == pytest.approx(0)
+    assert r["est_cgt"] == pytest.approx(50)          # 1,000 x 5%; the loss pays nothing
+
+
+def test_cgt_on_hand_check_example_and_summary():
+    res = portfolio.compute_positions(HAND_CHECK)
+    r = res.realized.iloc[0]
+    assert r["gain_short"] + r["gain_long"] == pytest.approx(r["realized_pl"])
+    assert r["est_cgt"] == pytest.approx(768.90)       # all short term: 10,252 x 7.5%
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0],
+                                                             "prev_close": [540.0]}))
+    s = portfolio.summarize(v, res.realized)
+    assert s["estimated_cgt"] == pytest.approx(768.90)
+    assert s["realized_pl_after_est_cgt"] == pytest.approx(10_252 - 768.90)
+    assert s["total_pl"] == pytest.approx(7_878 + 10_252)   # the estimate is never subtracted
+
+
+def test_long_term_boundary():
+    from nepse import tax
+    assert not tax.is_long_term(365) and tax.is_long_term(366)
+
+
+# ------------------------------------------------------------ MeroShare import
+def test_parse_meroshare_history_fixture():
+    from nepse import meroshare
+    parsed = meroshare.parse_transaction_history(pd.read_csv(FIX / "meroshare_history.csv"))
+    rows = parsed.rows
+    assert list(zip(rows["symbol"], rows["side"], rows["kind"], rows["units"])) == [
+        ("NABIL", "BUY", "secondary", 100), ("UPPER", "BUY", "ipo", 10),
+        ("NABIL", "BONUS", "bonus", 10), ("NABIL", "SELL", "secondary", 30),
+        ("NICA", "BUY", "rights", 25)]
+    assert rows["price"].isna().all()                  # MeroShare has no prices: never guessed
+    assert len(parsed.skipped) == 2                    # the merger and the ON-CR with no quantity
+    assert "CA-Merger" in parsed.skipped[0]
+
+
+def test_meroshare_rejects_other_files_and_marks_duplicates():
+    from nepse import meroshare
+    with pytest.raises(ValueError, match="MeroShare"):
+        meroshare.parse_transaction_history(pd.DataFrame({"a": [1]}))
+    rows = meroshare.parse_transaction_history(pd.read_csv(FIX / "meroshare_history.csv")).rows
+    existing = tx_frame([(1, "2025-01-14", "NABIL", "BUY", 100, 500, 0)])
+    assert meroshare.mark_duplicates(rows, existing).tolist() == [True, False, False, False, False]
+
+
 # ------------------------------------------------------------ parsing
 def test_parse_sharesansar_fixture():
     prices, as_of = market.parse_sharesansar((FIX / "sharesansar.html").read_text())
