@@ -15,6 +15,7 @@ portfolio at once.
 - `nepse/portfolio.py` - FIFO cost basis, realized/unrealized P/L
 - `nepse/risk.py` - rule-based risk flags; thresholds in `THRESHOLDS`
 - `nepse/ai.py` - Claude API call and its system prompt
+- `nepse/formatting.py` - Rs. display formatting (Nepali digit grouping)
 - `tests/` - pytest; run `python -m pytest -q` after every change
 
 ## Rules

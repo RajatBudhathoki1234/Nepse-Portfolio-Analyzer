@@ -15,6 +15,7 @@ from plotly.subplots import make_subplots
 
 from nepse import ai, market, portfolio, risk
 from nepse.db import PortfolioDB
+from nepse.formatting import fmt_units, npr, pct
 
 APP_DIR = Path(__file__).resolve().parent
 SAMPLE_TX = APP_DIR / "sample_data" / "sample_transactions.csv"
@@ -43,44 +44,6 @@ st.set_page_config(page_title="NEPSE Portfolio Insights", page_icon=":material/c
 @st.cache_resource
 def get_db() -> PortfolioDB:
     return PortfolioDB(os.environ.get("NEPSE_DB_PATH", APP_DIR / "data" / "portfolio.db"))
-
-
-def group_digits(x: float, decimals: int = 0) -> str:
-    """Nepali/Indian digit grouping without a currency prefix: 1234567 -> 12,34,567."""
-    s = f"{abs(x):.{decimals}f}"
-    whole, _, frac = s.partition(".")
-    if len(whole) > 3:
-        head, tail = whole[:-3], whole[-3:]
-        groups = []
-        while len(head) > 2:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        if head:
-            groups.insert(0, head)
-        whole = ",".join(groups) + "," + tail
-    return whole + (("." + frac) if frac else "")
-
-
-def npr(x, decimals: int = 0, sign: bool = False) -> str:
-    """Rs. with Nepali/Indian digit grouping: 12,34,567. Missing values show as a dash."""
-    if x is None or pd.isna(x):
-        return "—"
-    out = "Rs. " + group_digits(x, decimals)
-    if x < 0 and round(abs(x), decimals) > 0:
-        return "-" + out
-    return ("+" + out) if sign and round(x, decimals) > 0 else out
-
-
-def pct(x, sign: bool = True) -> str:
-    if x is None or pd.isna(x):
-        return "—"
-    return f"{x:+.2f}%" if sign else f"{x:.2f}%"
-
-
-def fmt_units(x) -> str:
-    if x is None or pd.isna(x) or x == 0:
-        return "—"
-    return group_digits(x, 0) if float(x).is_integer() else f"{x:g}"
 
 
 def to_npt(iso: str | None) -> str:

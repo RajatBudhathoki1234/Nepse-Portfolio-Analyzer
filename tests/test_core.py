@@ -185,6 +185,32 @@ def test_sample_csv_dividends_are_valid():
     assert res.dividends["amount"].sum() == pytest.approx(1_045 + 380)
 
 
+# ------------------------------------------------------------ Rs. formatting (checked by hand)
+@pytest.mark.parametrize("value, decimals, sign, expected", [
+    (999, 0, False, "Rs. 999"),
+    (1_000, 0, False, "Rs. 1,000"),
+    (1_00_000, 0, False, "Rs. 1,00,000"),               # one lakh, not 100,000
+    (12_34_567, 0, False, "Rs. 12,34,567"),
+    (1_23_45_678.9, 2, False, "Rs. 1,23,45,678.90"),    # one crore and more
+    (-24_750, 0, False, "-Rs. 24,750"),
+    (19_780, 0, True, "+Rs. 19,780"),
+    (0, 0, True, "Rs. 0"),
+    (-0.4, 0, True, "Rs. 0"),                           # rounds to zero: no stray minus
+    (float("nan"), 0, False, "—"),
+    (None, 0, False, "—"),
+])
+def test_npr_uses_nepali_digit_grouping(value, decimals, sign, expected):
+    from nepse.formatting import npr
+    assert npr(value, decimals, sign=sign) == expected
+
+
+def test_pct_and_units_formatting():
+    from nepse.formatting import fmt_units, pct
+    assert pct(6.0606) == "+6.06%" and pct(-25) == "-25.00%" and pct(None) == "—"
+    assert fmt_units(150) == "150" and fmt_units(1_25_000) == "1,25,000"
+    assert fmt_units(0) == "—" and fmt_units(2.5) == "2.5"
+
+
 # ------------------------------------------------------------ parsing
 def test_parse_sharesansar_fixture():
     prices, as_of = market.parse_sharesansar((FIX / "sharesansar.html").read_text())

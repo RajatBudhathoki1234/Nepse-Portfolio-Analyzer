@@ -52,7 +52,7 @@ the whole portfolio at once.
 
 ## Run it locally (Windows)
 
-You need Python 3.10 or newer. Anaconda works.
+You need Python 3.11 or newer (Streamlit 1.67+ requires it). Anaconda works.
 
 ```powershell
 cd $HOME\Documents\nepse-portfolio-insights
@@ -103,6 +103,7 @@ nepse/market.py            ShareSansar / MeroLagani download + parsing
 nepse/portfolio.py         FIFO cost basis, realized & unrealized P/L
 nepse/risk.py              Rule-based risk flags and statistics
 nepse/ai.py                Claude prompt and API call
+nepse/formatting.py        Rs. formatting with Nepali digit grouping (12,34,567)
 sample_data/               Made-up sample transactions for the demo
 tests/                     pytest suite + HTML fixtures
 CLAUDE.md                  Standing orders for the AI coding agent
