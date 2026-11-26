@@ -1,0 +1,33 @@
+# NEPSE Portfolio Insights - standing orders
+
+## Goal
+A Streamlit app that tracks a Nepali investor's NEPSE trades, values the portfolio at the
+latest downloaded market prices, and explains profit/loss and risk in plain language.
+
+## User
+A retail NEPSE investor with 5-20 stocks who buys on tips and never looks at the whole
+portfolio at once.
+
+## Project layout
+- `app.py` - Streamlit UI only (pages: Dashboard, Transactions, Holdings & P/L, Price History, AI Insights)
+- `nepse/db.py` - SQLite storage (`data/portfolio.db`, git-ignored)
+- `nepse/market.py` - free price sources: ShareSansar (primary), MeroLagani (fallback + history)
+- `nepse/portfolio.py` - FIFO cost basis, realized/unrealized P/L
+- `nepse/risk.py` - rule-based risk flags; thresholds in `THRESHOLDS`
+- `nepse/ai.py` - Claude API call and its system prompt
+- `tests/` - pytest; run `python -m pytest -q` after every change
+
+## Rules
+- Never fabricate a stock price. Prices come only from a source download or the last saved
+  snapshot. If a price is missing, show "—" and exclude it from totals; say so on screen.
+- Always show where prices came from, the market date the source reports, and when they were downloaded.
+- All numbers (P/L, percentages, allocation, risk metrics) are computed in Python.
+  Claude only explains numbers it is given; it never calculates or recalls prices.
+- Risk flags come from fixed rules in `risk.THRESHOLDS`, not from AI judgment.
+- Claude must never tell the user to buy, sell or hold a specific stock or give price targets.
+- Every AI output ends with: "Educational analysis, not investment advice."
+- Currency is NPR (Rs.) with Nepali digit grouping (12,34,567).
+- Keep UI code in app.py and logic in `nepse/` so the logic can be tested.
+- Any change to the money math needs a test with a hand-checked number.
+- Never commit API keys or the local database.
+- Show me a plan before making changes.

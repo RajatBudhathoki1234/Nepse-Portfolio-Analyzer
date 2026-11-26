@@ -1,0 +1,145 @@
+"""Portfolio math: FIFO cost basis, realized and unrealized profit/loss.
+
+Conventions (documented in README):
+  * BUY   cost = units * price + fees
+  * BONUS cost = 0 (bonus shares lower your average cost)
+  * SELL  proceeds = units * price - fees; cost removed First-In-First-Out
+"""
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+
+import pandas as pd
+
+
+@dataclass
+class Lot:
+    date: pd.Timestamp
+    units: float
+    cost: float  # total cost of the remaining units in this lot
+
+
+@dataclass
+class PortfolioResult:
+    holdings: pd.DataFrame
+    realized: pd.DataFrame
+    errors: list[str] = field(default_factory=list)
+
+
+EPS = 1e-9
+
+
+def compute_positions(tx: pd.DataFrame) -> PortfolioResult:
+    lots: dict[str, deque[Lot]] = defaultdict(deque)
+    realized_rows, errors = [], []
+
+    if tx is None or tx.empty:
+        return PortfolioResult(_empty_holdings(), _empty_realized(), [])
+
+    tx = tx.copy()
+    tx["trade_date"] = pd.to_datetime(tx["trade_date"])
+    sort_cols = ["trade_date", "id"] if "id" in tx.columns else ["trade_date"]
+    tx = tx.sort_values(sort_cols, kind="stable")
+
+    for r in tx.itertuples(index=False):
+        sym, side = str(r.symbol).upper(), str(r.side).upper()
+        units, price, fees = float(r.units), float(r.price), float(getattr(r, "fees", 0) or 0)
+        if side in ("BUY", "BONUS"):
+            cost = 0.0 if side == "BONUS" else units * price + fees
+            lots[sym].append(Lot(r.trade_date, units, cost))
+        elif side == "SELL":
+            held = sum(l.units for l in lots[sym])
+            if units > held + EPS:
+                errors.append(f"{r.trade_date.date()} SELL {units:g} {sym}: only {held:g} units held "
+                              f"- sale ignored. Check for a missing BUY/BONUS entry.")
+                continue
+            remaining, cost_removed = units, 0.0
+            while remaining > EPS:
+                lot = lots[sym][0]
+                take = min(lot.units, remaining)
+                part = lot.cost * take / lot.units
+                cost_removed += part
+                lot.units -= take
+                lot.cost -= part
+                remaining -= take
+                if lot.units <= EPS:
+                    lots[sym].popleft()
+            proceeds = units * price - fees
+            realized_rows.append({
+                "date": r.trade_date.date(), "symbol": sym, "units": units, "sell_price": price,
+                "proceeds": proceeds, "cost_basis": cost_removed,
+                "realized_pl": proceeds - cost_removed,
+                "realized_pct": (proceeds - cost_removed) / cost_removed * 100 if cost_removed else None,
+            })
+        else:
+            errors.append(f"Unknown side '{side}' for {sym} - row ignored.")
+
+    hold_rows = []
+    for sym, q in lots.items():
+        units = sum(l.units for l in q)
+        if units <= EPS:
+            continue
+        cost = sum(l.cost for l in q)
+        hold_rows.append({"symbol": sym, "units": units, "cost_basis": cost,
+                          "avg_cost": cost / units, "first_buy": min(l.date for l in q).date()})
+
+    holdings = pd.DataFrame(hold_rows) if hold_rows else _empty_holdings()
+    realized = pd.DataFrame(realized_rows) if realized_rows else _empty_realized()
+    return PortfolioResult(holdings.sort_values("symbol").reset_index(drop=True), realized, errors)
+
+
+def value_holdings(holdings: pd.DataFrame, prices: pd.DataFrame,
+                   sectors: dict[str, str] | None = None) -> pd.DataFrame:
+    """Attach latest prices. Holdings with no downloaded price keep NaN value - never guessed."""
+    sectors = sectors or {}
+    if holdings.empty:
+        return holdings.assign(ltp=[], market_value=[], unrealized_pl=[], unrealized_pct=[],
+                               sector=[], weight_pct=[], day_change=[])
+    p = prices[["symbol", "ltp", "prev_close"]] if not prices.empty else \
+        pd.DataFrame(columns=["symbol", "ltp", "prev_close"])
+    df = holdings.merge(p, on="symbol", how="left")
+    df["market_value"] = df["units"] * df["ltp"]
+    df["unrealized_pl"] = df["market_value"] - df["cost_basis"]
+    df["unrealized_pct"] = df["unrealized_pl"] / df["cost_basis"].where(df["cost_basis"] > 0) * 100
+    df["day_change"] = (df["ltp"] - df["prev_close"]) * df["units"]
+    df["sector"] = df["symbol"].map(sectors).fillna("Unassigned")
+    total = df["market_value"].sum(skipna=True)
+    df["weight_pct"] = df["market_value"] / total * 100 if total else float("nan")
+    return df
+
+
+def summarize(valued: pd.DataFrame, realized: pd.DataFrame) -> dict:
+    priced = valued[valued["ltp"].notna()] if not valued.empty else valued
+    invested = float(valued["cost_basis"].sum()) if not valued.empty else 0.0
+    invested_priced = float(priced["cost_basis"].sum()) if not priced.empty else 0.0
+    value = float(priced["market_value"].sum()) if not priced.empty else 0.0
+    unreal = value - invested_priced
+    real = float(realized["realized_pl"].sum()) if not realized.empty else 0.0
+    return {
+        "holdings_count": int(len(valued)),
+        "unpriced_symbols": sorted(valued.loc[valued["ltp"].isna(), "symbol"].tolist())
+        if not valued.empty else [],
+        "invested_cost": invested,
+        "market_value": value,
+        "unrealized_pl": unreal,
+        "unrealized_pct": unreal / invested_priced * 100 if invested_priced else 0.0,
+        "realized_pl": real,
+        "total_pl": unreal + real,
+        "day_change": float(priced["day_change"].sum(skipna=True)) if not priced.empty else 0.0,
+    }
+
+
+def held_units(tx: pd.DataFrame, symbol: str) -> float:
+    res = compute_positions(tx)
+    row = res.holdings[res.holdings["symbol"] == symbol.upper()]
+    return float(row["units"].iloc[0]) if not row.empty else 0.0
+
+
+def _empty_holdings() -> pd.DataFrame:
+    return pd.DataFrame(columns=["symbol", "units", "cost_basis", "avg_cost", "first_buy"])
+
+
+def _empty_realized() -> pd.DataFrame:
+    return pd.DataFrame(columns=["date", "symbol", "units", "sell_price", "proceeds",
+                                 "cost_basis", "realized_pl", "realized_pct"])
