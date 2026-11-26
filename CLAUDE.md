@@ -19,6 +19,7 @@ portfolio at once.
 - `nepse/fees.py` - broker commission / SEBON / DP fee table (rates must be verified by the user)
 - `nepse/tax.py` - capital gains tax estimate (rates must be verified; never subtracted from P/L)
 - `nepse/meroshare.py` - MeroShare transaction-history CSV import (no prices; user fills them)
+- `nepse/insights.py` - rule-based dashboard sentences, add-trade preview, filters, stock detail
 - `tests/` - pytest; run `python -m pytest -q` after every change
 
 ## Rules

@@ -322,6 +322,67 @@ def test_meroshare_rows_to_save_orders_prices_and_fees():
     assert nabil["units"] == pytest.approx(85)        # 100 + 10 bonus + 5 - 30
 
 
+# ------------------------------------------------------------ UI logic (nepse/insights.py)
+def test_remaining_lots_and_units_held_on_a_date():
+    res = portfolio.compute_positions(HAND_CHECK)
+    lots = res.lots[res.lots["symbol"] == "NABIL"].reset_index(drop=True)
+    assert list(lots["units"]) == [30, 15]               # 30 left of lot 2, then the 15 bonus
+    assert lots.loc[0, "cost"] == pytest.approx(16_872)  # 28,120 - 11,248
+    assert lots.loc[1, "cost"] == 0
+    assert portfolio.held_units(HAND_CHECK, "NABIL", on="2025-09-14") == 165   # before the sale
+    assert portfolio.held_units(HAND_CHECK, "NABIL") == 45
+
+
+def test_trade_preview_sell_matches_fifo_hand_check():
+    from nepse import insights
+    before = HAND_CHECK.iloc[:3]                         # the two buys and the bonus
+    p = insights.trade_preview(before, "SELL", "nabil", "2025-09-15", 120, 600, typed_fees=300)
+    assert p.ok and p.held == 165
+    assert p.cash == pytest.approx(71_700)               # 120 x 600 - 300
+    assert p.sale_pl == pytest.approx(10_252)
+    assert p.sale_cgt == pytest.approx(768.90)
+
+
+def test_trade_preview_buy_auto_fees_and_problems():
+    from nepse import insights
+    p = insights.trade_preview(HAND_CHECK, "BUY", "NTC", "2025-10-01", 100, 500)
+    assert p.fees == pytest.approx(212.50) and p.cash == pytest.approx(50_212.50)
+    oversell = insights.trade_preview(HAND_CHECK, "SELL", "NABIL", "2025-10-01", 50, 600)
+    assert not oversell.ok and "You hold 45 units of NABIL" in oversell.problems[0]
+    bonus = insights.trade_preview(HAND_CHECK, "BONUS", "NABIL", "2025-10-01", 5, 0)
+    assert bonus.ok and bonus.amount is None
+    assert "Enter the price" in insights.trade_preview(HAND_CHECK, "BUY", "X", "2025-10-01", 5, 0).problems[0]
+
+
+def test_headline_sentences_use_only_computed_numbers():
+    from nepse import insights
+    res = portfolio.compute_positions(HAND_CHECK)
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0],
+                                                             "prev_close": [540.0]}), {})
+    lines = [text for _, text in insights.headline(portfolio.summarize(v, res.realized), v)]
+    assert lines[0] == ("You're **up Rs. 18,130** overall (unrealized +Rs. 7,878, "
+                        "realized +Rs. 10,252, dividends Rs. 0).")      # 7,878 + 10,252
+    assert lines[1] == "Since the previous close your holdings are up Rs. 450."   # (550-540) x 45
+    assert lines[2] == ("**NABIL** is your biggest holding at 100.0% of priced value - "
+                        "above the 25% guideline.")
+    assert len(lines) == 3                                # one priced stock: no best/weakest line
+
+
+def test_filter_transactions_and_position_detail():
+    from nepse import insights
+    f = insights.filter_transactions(HAND_CHECK, query="nab", sides=["BUY", "BONUS"],
+                                     start="2025-02-01", end="2025-12-31")
+    assert list(f["id"]) == [2, 3]
+    assert insights.filter_transactions(HAND_CHECK, query="XYZ").empty
+    res = portfolio.compute_positions(HAND_CHECK)
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame(columns=["symbol", "ltp", "prev_close"]))
+    d = insights.position_detail("nabil", HAND_CHECK, res, v, today="2026-03-05")
+    assert d["realized_pl"] == pytest.approx(10_252) and len(d["lots"]) == 2
+    assert list(d["lots"]["held_days"]) == [365, 277]     # lot 2 from 2025-03-05, bonus 2025-06-01
+    assert list(d["lots"]["long_term_in_days"]) == [1, 89]  # long term once held MORE than 365 days
+    assert list(d["transactions"]["id"]) == [4, 3, 2, 1]  # newest first
+
+
 # ------------------------------------------------------------ parsing
 def test_parse_sharesansar_fixture():
     prices, as_of = market.parse_sharesansar((FIX / "sharesansar.html").read_text())

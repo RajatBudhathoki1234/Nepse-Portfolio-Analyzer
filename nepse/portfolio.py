@@ -31,6 +31,7 @@ class PortfolioResult:
     realized: pd.DataFrame
     errors: list[str] = field(default_factory=list)
     dividends: pd.DataFrame = field(default_factory=lambda: _empty_dividends())
+    lots: pd.DataFrame = field(default_factory=lambda: _empty_lots())   # remaining FIFO lots
 
 
 EPS = 1e-9
@@ -111,8 +112,12 @@ def compute_positions(tx: pd.DataFrame) -> PortfolioResult:
     holdings = pd.DataFrame(hold_rows) if hold_rows else _empty_holdings()
     realized = pd.DataFrame(realized_rows) if realized_rows else _empty_realized()
     dividends = pd.DataFrame(dividend_rows) if dividend_rows else _empty_dividends()
+    lot_rows = [{"symbol": sym, "date": l.date.date(), "units": l.units, "cost": l.cost,
+                 "cost_per_unit": l.cost / l.units}
+                for sym, q in lots.items() for l in q if l.units > EPS]
+    lot_df = pd.DataFrame(lot_rows) if lot_rows else _empty_lots()
     return PortfolioResult(holdings.sort_values("symbol").reset_index(drop=True), realized, errors,
-                           dividends)
+                           dividends, lot_df)
 
 
 def dividends_by_symbol(dividends: pd.DataFrame | None) -> pd.Series:
@@ -173,7 +178,10 @@ def summarize(valued: pd.DataFrame, realized: pd.DataFrame,
     }
 
 
-def held_units(tx: pd.DataFrame, symbol: str) -> float:
+def held_units(tx: pd.DataFrame, symbol: str, on=None) -> float:
+    """Units of `symbol` held now, or at the end of day `on` (trades dated after it ignored)."""
+    if tx is not None and not tx.empty and on is not None:
+        tx = tx[pd.to_datetime(tx["trade_date"]) <= pd.Timestamp(on)]
     res = compute_positions(tx)
     row = res.holdings[res.holdings["symbol"] == symbol.upper()]
     return float(row["units"].iloc[0]) if not row.empty else 0.0
@@ -187,6 +195,12 @@ def _empty_realized() -> pd.DataFrame:
     return pd.DataFrame(columns=["date", "symbol", "units", "sell_price", "proceeds",
                                  "cost_basis", "realized_pl", "realized_pct",
                                  "gain_short", "gain_long", "est_cgt"])
+
+
+def _empty_lots() -> pd.DataFrame:
+    return pd.DataFrame({"symbol": pd.Series(dtype=str), "date": pd.Series(dtype=object),
+                         "units": pd.Series(dtype=float), "cost": pd.Series(dtype=float),
+                         "cost_per_unit": pd.Series(dtype=float)})
 
 
 def _empty_dividends() -> pd.DataFrame:

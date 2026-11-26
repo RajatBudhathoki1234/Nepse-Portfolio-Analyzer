@@ -119,6 +119,8 @@ nepse/formatting.py        Rs. formatting with Nepali digit grouping (12,34,567)
 nepse/fees.py              Trade fee table and calculator (verify the rates)
 nepse/tax.py               Capital gains tax estimate (verify the rates)
 nepse/meroshare.py         MeroShare transaction-history import
+nepse/insights.py          Plain-language dashboard summary, trade preview, filters, stock detail
+assets/                    Logo and icon (SVG)
 sample_data/               Made-up sample transactions for the demo
 tests/                     pytest suite + HTML fixtures
 CLAUDE.md                  Standing orders for the AI coding agent

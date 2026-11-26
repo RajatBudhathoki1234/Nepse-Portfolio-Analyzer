@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from nepse import ai, fees, market, meroshare, portfolio, risk, tax
+from nepse import ai, fees, insights, market, meroshare, portfolio, risk, tax
 from nepse.db import PortfolioDB
 from nepse.formatting import fmt_units, npr, pct
 
@@ -26,6 +26,7 @@ STALE_AFTER = timedelta(days=4)  # NEPSE is closed Fri/Sat + holidays, so allow 
 SECTORS = ["Unassigned", "Commercial Banks", "Development Banks", "Finance", "Microfinance",
            "Life Insurance", "Non-Life Insurance", "Hydropower", "Manufacturing & Processing",
            "Hotels & Tourism", "Trading", "Investment", "Mutual Fund", "Others"]
+SIDE_LABEL = {"BUY": "Buy", "SELL": "Sell", "BONUS": "Bonus shares", "DIVIDEND": "Dividend"}
 
 # Gain / loss colours, chosen to read on both the light and the dark theme. They are never the
 # only signal: every value also carries a +/- sign, and P/L bars sit either side of zero.
@@ -38,6 +39,7 @@ SEVERITY_BADGE = {"high": ":red-badge[:material/error: High]",
 
 st.set_page_config(page_title="NEPSE Portfolio Insights", page_icon=":material/candlestick_chart:",
                    layout="wide")
+st.logo(str(APP_DIR / "assets" / "logo.svg"), size="large", icon_image=str(APP_DIR / "assets" / "icon.svg"))
 
 
 # ============================================================ helpers
@@ -118,7 +120,7 @@ def pl_chart(priced: pd.DataFrame):
 
 
 def flash(msg: str, icon: str = ":material/check_circle:") -> None:
-    """Queue a toast that survives the st.rerun() that follows a save."""
+    """Queue a toast that survives the rerun that follows a save."""
     st.session_state.setdefault("flash", []).append((msg, icon))
 
 
@@ -199,10 +201,18 @@ with st.sidebar:
     st.caption("Educational analysis, not investment advice.")
 
 tx, res, prices, valued, summary = load_state(db)
+SYMBOL_OPTIONS = sorted(set(prices["symbol"] if not prices.empty else [])
+                        | set(tx["symbol"] if not tx.empty else []))
+LTP = prices.set_index("symbol")["ltp"].to_dict() if not prices.empty else {}
 
 
+# ============================================================ shared page pieces
 def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True) -> None:
-    st.title(title, icon=icon)
+    with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        st.title(title, icon=icon, anchor=False, width="content")
+        with st.popover("What do these words mean?", icon=":material/help:", type="tertiary"):
+            for term, meaning in insights.GLOSSARY.items():
+                st.markdown(f"**{term}** - {meaning}")
     st.caption(subtitle)
     if res.errors:
         st.error("\n".join(f"- {e}" for e in res.errors), title="Check your transactions",
@@ -239,31 +249,75 @@ def empty_state(title: str, body: str) -> None:
         st.page_link(PAGE_TX, label="Go to Transactions", icon=":material/arrow_forward:")
 
 
+def welcome() -> None:
+    """First-run guide shown on the Dashboard while no transactions exist."""
+    has_prices = not prices.empty
+    with st.container(border=True):
+        st.subheader("Welcome - let's set up your portfolio", icon=":material/waving_hand:", anchor=False)
+        st.caption("Three steps and you'll see your whole portfolio in one place: value, profit, "
+                   "dividends and a risk check.")
+        with st.grid(3, min_column_width=230, gap="medium"):
+            with st.container(border=True, height="stretch"):
+                st.badge("Done" if has_prices else "Step 1", color="green" if has_prices else "blue",
+                         icon=":material/check:" if has_prices else ":material/looks_one:")
+                st.markdown("**Download today's prices**")
+                if has_prices:
+                    st.caption(f"{len(prices)} prices saved from {data_info(db).get('source', '')}.")
+                else:
+                    st.caption("Free prices from ShareSansar (MeroLagani as backup).")
+                    if st.button("Refresh prices", icon=":material/refresh:", type="primary", key="w_refresh"):
+                        st.session_state.pop("price_error", None)
+                        refresh_prices(db)
+                        st.rerun()
+            with st.container(border=True, height="stretch"):
+                st.badge("Step 2", icon=":material/looks_two:")
+                st.markdown("**Add your trades**")
+                st.caption("Import your MeroShare history, type trades in, or try the made-up sample data.")
+                st.page_link(PAGE_TX, label="Open Transactions", icon=":material/arrow_forward:")
+            with st.container(border=True, height="stretch"):
+                st.badge("Step 3", icon=":material/looks_3:")
+                st.markdown("**Read your dashboard**")
+                st.caption("Come back here for value, profit/loss, dividends, tax estimate and the risk check.")
+
+
 # ============================================================ pages
 def page_dashboard():
     page_header("Dashboard", ":material/dashboard:", "Your whole portfolio at a glance.")
+    if tx.empty:
+        welcome()
+        return
     if valued.empty:
-        empty_state("No holdings yet", "Add a trade, or load the sample data, on the Transactions page.")
+        empty_state("You don't hold any shares right now",
+                    "Your realized profit and dividends are on Holdings & P/L. Add a trade to start again.")
         return
 
     s = summary
-    with st.grid(3, min_column_width=200, gap="small"):
-        st.metric("Market value", npr(s["market_value"]), border=True, height="stretch",
-                  help="Units held × latest downloaded price. Holdings with no price are left out.")
-        st.metric("Invested (cost)", npr(s["invested_cost"]), border=True, height="stretch",
-                  help="What your current holdings cost, including fees (FIFO).")
-        st.metric("Today's change", npr(s["day_change"], sign=True), border=True, height="stretch",
-                  help="(Latest price − previous close) × units, for priced holdings.")
-    with st.grid(4, min_column_width=200, gap="small"):
+    with st.container(border=True):
+        c = st.columns([1.3, 1, 1], vertical_alignment="center", gap="medium")
+        with c[0]:
+            st.caption("Portfolio value")
+            st.title(npr(s["market_value"]), anchor=False)
+            dc = s["day_change"]
+            st.badge(f"{npr(dc, sign=True)} since previous close",
+                     icon=":material/arrow_upward:" if dc > 0 else ":material/arrow_downward:" if dc < 0
+                     else ":material/remove:",
+                     color="green" if dc > 0 else "red" if dc < 0 else "gray")
+        c[1].metric("Total profit / loss", npr(s["total_pl"], sign=True),
+                    help="Unrealized + realized + dividends received, before capital gains tax.")
+        c[2].metric("Invested in current holdings", npr(s["invested_cost"]),
+                    help="What the shares you hold now cost, including fees (FIFO).")
+        for icon, text in insights.headline(s, valued):
+            st.markdown(f"{icon} {text}")
+
+    with st.grid(4, min_column_width=190, gap="small"):
         st.metric("Unrealized P/L", npr(s["unrealized_pl"], sign=True), pct(s["unrealized_pct"]),
-                  border=True, height="stretch", help="Paper profit on shares you still hold.")
+                  border=True, height="stretch", help=insights.GLOSSARY["Unrealized P/L"])
         st.metric("Realized P/L", npr(s["realized_pl"], sign=True), border=True, height="stretch",
-                  help="Profit already locked in by selling, before capital gains tax. "
-                       f"Estimated CGT on these sales: {npr(s['estimated_cgt'])} (see Holdings & P/L).")
+                  help=insights.GLOSSARY["Realized P/L"])
         st.metric("Dividends received", npr(s["dividends_received"]), border=True, height="stretch",
-                  help="Cash dividends credited to your bank (after tax), including stocks you have sold.")
-        st.metric("Total P/L", npr(s["total_pl"], sign=True), border=True, height="stretch",
-                  help="Unrealized + realized + dividends received.")
+                  help=insights.GLOSSARY["Dividends"])
+        st.metric("Est. capital gains tax", npr(s["estimated_cgt"]), border=True, height="stretch",
+                  help="On the sales above. " + tax.CGT_NOTE)
 
     priced = valued[valued["market_value"].notna()]
     if priced.empty:
@@ -271,20 +325,20 @@ def page_dashboard():
     else:
         left, right = st.columns(2)
         with left, st.container(border=True, height="stretch"):
-            st.subheader("Allocation by stock")
+            st.subheader("Allocation by stock", anchor=False)
             show_chart(allocation_chart(priced, "symbol"), alt="Share of portfolio value by stock")
         with right, st.container(border=True, height="stretch"):
-            st.subheader("Allocation by sector")
+            st.subheader("Allocation by sector", anchor=False)
             sec = priced.groupby("sector", as_index=False)[["market_value", "weight_pct"]].sum()
             show_chart(allocation_chart(sec, "sector"), alt="Share of portfolio value by sector")
         with st.container(border=True):
-            st.subheader("Unrealized profit / loss by holding")
+            st.subheader("Unrealized profit / loss by holding", anchor=False)
             show_chart(pl_chart(priced), alt="Unrealized profit or loss in rupees for each holding")
 
     assessment = risk.assess(valued, st.session_state.get("hist_stats"))
     with st.container(border=True):
         with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-            st.subheader("Risk check", icon=":material/shield:", width="content")
+            st.subheader("Risk check", icon=":material/shield:", width="content", anchor=False)
             score = f" · {assessment['score']}/100" if assessment["score"] is not None else ""
             st.badge(f"{assessment['level']}{score}", color=LEVEL_BADGE.get(assessment["level"], "gray"))
         if assessment["flag_details"]:
@@ -297,72 +351,189 @@ def page_dashboard():
                    + ". Load history on **Price history** to add volatility and drawdown checks.")
 
 
+# ------------------------------------------------------------ transactions
+def _tk(name: str) -> str:
+    """Key for an Add-trade field. The version bumps after each save, so the next form starts
+    from fresh defaults without writing into existing widgets (which Streamlit warns about)."""
+    return f"t_{name}_{st.session_state.get('t_ver', 0)}"
+
+
+def _save_trade() -> None:
+    """Button callback: re-check with fresh data, save, then start a fresh form."""
+    s = st.session_state
+    side, sym = s["t_side"], (s.get(_tk("symbol")) or "").strip().upper()
+    units = float(s.get(_tk("units")) or 0)
+    price = 0.0 if side == "BONUS" else float(s.get(_tk("price")) or 0)
+    typed = 0.0 if side == "BONUS" else float(s.get(_tk("fees")) or 0)
+    p = insights.trade_preview(db.transactions(), side, sym, s[_tk("date")], units, price, typed,
+                               bool(s.get("t_auto", True)))
+    if not p.ok:
+        s["trade_problems"] = p.problems
+        return
+    db.add_transaction(str(s[_tk("date")]), sym, side, units, price, p.fees, s.get(_tk("notes")) or "")
+    sector = s.get(_tk(f"sector_{sym}"))
+    known_sector = db.sectors().get(sym)
+    if sector and (sector != "Unassigned" or known_sector is None):
+        db.set_sector(sym, sector)
+    if LTP and sym not in LTP:
+        flash(f"{sym} is not in the latest price list - check the spelling.", ":material/warning:")
+    flash(f"Saved {SIDE_LABEL[side].lower()} of {units:g} {sym}"
+          + (f" · fees {npr(p.fees, 2)}" if p.fees else "") + ".")
+    s["t_ver"] = s.get("t_ver", 0) + 1
+
+
+def _trade_tab() -> None:
+    side = st.segmented_control("What happened?", ["BUY", "SELL", "BONUS"], default="BUY", required=True,
+                                key="t_side", format_func=SIDE_LABEL.get)
+    c = st.columns(3)
+    trade_date = c[0].date_input("Trade date", value=date.today(), max_value=date.today(), key=_tk("date"))
+    symbol = c[1].selectbox("Symbol", SYMBOL_OPTIONS, index=None, key=_tk("symbol"), accept_new_options=True,
+                            placeholder="Search, e.g. NABIL",
+                            help="Pick from the downloaded price list, or type a new symbol.")
+    units = c[2].number_input("Units", min_value=1.0, step=1.0, value=10.0, key=_tk("units"))
+    sym = (symbol or "").strip().upper()
+    if sym:
+        held = portfolio.held_units(tx, sym, on=trade_date)
+        bits = [f"You hold **{held:g}** units on {trade_date}"]
+        if sym in LTP:
+            bits.append(f"latest price {npr(LTP[sym], 2)} "
+                        f"(market date {data_info(db).get('market_date_reported_by_source') or 'not shown'})")
+        else:
+            bits.append("not in the latest price list - check the spelling")
+        st.caption(":material/info: " + " · ".join(bits))
+
+    price, typed_fees, auto = 0.0, 0.0, True
+    if side != "BONUS":
+        c = st.columns(3, vertical_alignment="bottom")
+        price = c[0].number_input("Price per unit (Rs.)", min_value=0.0, step=1.0, value=None,
+                                  placeholder="From your broker bill", key=_tk("price")) or 0.0
+        typed_fees = c[1].number_input(
+            "Total fees (Rs.)", min_value=0.0, step=1.0, value=0.0, key=_tk("fees"),
+            help="Broker commission + SEBON fee + DP charge. Leave at 0 to have them worked out. "
+                 "Don't include capital gains tax - the app estimates it separately.")
+        auto = c[2].toggle("Work out fees when 0", value=True, key="t_auto", help=fees.RATES_NOTE)
+    sectors = db.sectors()
+    c = st.columns(2)
+    cur = sectors.get(sym, "Unassigned")
+    c[0].selectbox("Sector", SECTORS, index=SECTORS.index(cur) if cur in SECTORS else 0,
+                   key=_tk(f"sector_{sym}"), disabled=not sym)
+    c[1].text_input("Notes", placeholder="optional", key=_tk("notes"))
+
+    p = insights.trade_preview(tx, side, sym, trade_date, units, price, typed_fees, auto)
+    with st.container(border=True):
+        st.markdown("**Preview**")
+        if side == "BONUS":
+            st.caption(f"{units:g} bonus shares are added at Rs. 0 cost, which lowers your average cost.")
+        elif p.amount is not None:
+            with st.container(horizontal=True, gap="large"):
+                st.metric("Trade amount", npr(p.amount, 2), width="content")
+                st.metric("Fees", npr(p.fees, 2), width="content",
+                          help=(f"Commission {npr(p.fee_breakdown.commission, 2)} "
+                                f"({p.fee_breakdown.commission_rate * 100:.2f}%) + SEBON "
+                                f"{npr(p.fee_breakdown.sebon_fee, 2)} + DP {npr(p.fee_breakdown.dp_charge, 2)}. "
+                                + fees.RATES_NOTE) if p.fee_breakdown else "As you entered it.")
+                st.metric("You pay" if side == "BUY" else "You receive", npr(p.cash, 2), width="content")
+                if p.sale_pl is not None:
+                    st.metric("Profit on this sale", npr(p.sale_pl, sign=True), width="content",
+                              help="FIFO: your earliest shares are treated as sold first.")
+                    st.metric("Est. CGT", npr(p.sale_cgt, 2), width="content", help=tax.CGT_NOTE)
+        for prob in p.problems:
+            st.caption(f":material/error: {prob}")
+        for prob in st.session_state.pop("trade_problems", []):
+            st.error(prob, icon=":material/error:")
+        st.button("Save transaction", type="primary", icon=":material/save:", disabled=not p.ok,
+                  on_click=_save_trade, key="t_save")
+
+
+def _dividend_tab() -> None:
+    with st.form("add_dividend", clear_on_submit=True, border=False):
+        c = st.columns(3)
+        div_date = c[0].date_input("Date credited", value=date.today(), max_value=date.today())
+        div_symbol = c[1].selectbox("Symbol", SYMBOL_OPTIONS, index=None, accept_new_options=True,
+                                    placeholder="Search, e.g. NABIL", key="div_symbol")
+        div_amount = c[2].number_input("Amount (Rs.)", min_value=0.0, step=1.0, value=None,
+                                       placeholder="Credited to your bank",
+                                       help="Enter the amount credited after tax.")
+        div_notes = st.text_input("Notes", placeholder="optional", key="div_notes")
+        div_submitted = st.form_submit_button("Save dividend", type="primary", icon=":material/save:")
+    st.caption("Dividends don't change your units or cost. They are added to Total P/L.")
+    if div_submitted:
+        sym = (div_symbol or "").strip().upper()
+        problems = [m for ok, m in ((sym, "Choose a symbol."),
+                                    ((div_amount or 0) > 0, "Enter the amount credited (more than Rs. 0)."))
+                    if not ok]
+        if problems:
+            for p in problems:
+                st.error(p, icon=":material/error:")
+        else:
+            # If no units were held on that date, compute_positions reports it on every page.
+            db.add_dividend(str(div_date), sym, div_amount, div_notes)
+            flash(f"Saved dividend {npr(div_amount, 2)} for {sym}.")
+            st.rerun()
+
+
+@st.dialog("Delete this transaction?", icon=":material/delete:")
+def confirm_delete(row: dict) -> None:
+    what = (f"Dividend of {npr(row['amount'], 2)}" if row["side"] == "DIVIDEND"
+            else f"{SIDE_LABEL[row['side']]} · {fmt_units(row['units'])} units"
+                 + (f" at {npr(row['price'], 2)}" if row["side"] != "BONUS" else ""))
+    st.markdown(f"**{row['symbol']}** · {row['trade_date']}  \n{what}")
+    if row.get("notes"):
+        st.caption(row["notes"])
+    st.warning("This can't be undone. Holdings, profit/loss and tax estimates will be recalculated.",
+               icon=":material/warning:")
+    with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+        if st.button("Cancel"):
+            st.rerun()
+        if st.button("Delete", type="primary", icon=":material/delete:"):
+            db.delete_transaction(int(row["id"]))
+            flash(f"Deleted #{row['id']} {row['side'].lower()} {row['symbol']}.", ":material/delete:")
+            st.rerun()
+
+
+def _transactions_table() -> None:
+    with st.container(border=True):
+        st.subheader("All transactions", anchor=False)
+        if tx.empty:
+            st.caption("No transactions yet. Add one above, import from MeroShare, or load the sample data.")
+            return
+        dates = pd.to_datetime(tx["trade_date"])
+        with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+            query = st.text_input("Search symbol", placeholder="e.g. NABIL", key="f_query",
+                                  icon=":material/search:", width=220)
+            sides = st.pills("Type", list(SIDE_LABEL), selection_mode="multi", key="f_sides",
+                             format_func=SIDE_LABEL.get)
+            first, last = dates.min().date(), dates.max().date()
+            # Key includes the data's date span, so a newly saved trade outside the old range resets it.
+            rng = st.date_input("Dates", value=(first, last), key=f"f_dates_{first}_{last}", width=260)
+        start, end = (rng[0], rng[1]) if isinstance(rng, tuple) and len(rng) == 2 else (None, None)
+        shown = insights.filter_transactions(tx, query, sides, start, end)
+        shown = shown.sort_values(["trade_date", "id"], ascending=False).reset_index(drop=True)
+        st.caption(f"Showing {len(shown)} of {len(tx)} · select a row to delete it")
+        event = st.dataframe(
+            styled_table(shown, money={"price": 2, "fees": 2, "amount": 2}, units=["units"]),
+            hide_index=True, alt="Recorded transactions, newest first", key="tx_table",
+            on_select="rerun", selection_mode="single-row",
+            column_config={
+                "id": st.column_config.NumberColumn("ID", width="small"),
+                "trade_date": "Date", "symbol": "Symbol", "side": "Type", "units": "Units",
+                "price": "Price", "fees": "Fees", "amount": "Dividend", "notes": "Notes",
+            })
+        picked = [i for i in (event.selection.rows if event else []) if i < len(shown)]
+        if st.button("Delete selected", icon=":material/delete:", disabled=not picked):
+            confirm_delete(shown.iloc[picked[0]].to_dict())
+
+
 def page_transactions():
     page_header("Transactions", ":material/receipt_long:",
                 "Record trades, bonus shares and cash dividends. Everything is stored on this computer.",
                 show_prices=False)
-    known = set(prices["symbol"]) if not prices.empty else set()
-    sectors = db.sectors()
-
     t_trade, t_div, t_io, t_sec = st.tabs([":material/swap_horiz: Add trade",
                                            ":material/payments: Record dividend",
                                            ":material/upload_file: Import / export",
                                            ":material/category: Sectors"])
     with t_trade:
-        with st.form("add_tx", clear_on_submit=True, border=False):
-            c = st.columns(4)
-            d = c[0].date_input("Date", value=date.today(), max_value=date.today())
-            symbol = c[1].text_input("Symbol", placeholder="e.g. NABIL").strip().upper()
-            side = c[2].selectbox("Type", ["BUY", "SELL", "BONUS"],
-                                  help="BONUS = bonus shares received (cost Rs. 0). "
-                                       "Record IPO and rights shares as BUY at the price paid.")
-            units = c[3].number_input("Units", min_value=1.0, step=1.0, value=10.0)
-            c = st.columns(4)
-            price = c[0].number_input("Price per unit (Rs.)", min_value=0.0, step=1.0, value=0.0,
-                                      help="Your actual trade price. Ignored for BONUS.")
-            fee_amount = c[1].number_input(
-                "Total fees (Rs.)", min_value=0.0, step=1.0, value=0.0,
-                help="Broker commission + SEBON fee + DP charge from your bill. Leave at 0 to have "
-                     "them worked out. Don't include capital gains tax - the app estimates it separately.")
-            sector = c[2].selectbox("Sector", SECTORS,
-                                    index=SECTORS.index(sectors.get(symbol, "Unassigned"))
-                                    if sectors.get(symbol, "Unassigned") in SECTORS else 0)
-            notes = c[3].text_input("Notes", placeholder="optional")
-            auto_fees = st.checkbox("Work out fees when Total fees is 0 (BUY/SELL only)", value=True,
-                                    help=fees.RATES_NOTE)
-            submitted = st.form_submit_button("Save transaction", type="primary", icon=":material/save:")
-
-        if submitted:
-            problems = []
-            if not symbol:
-                problems.append("Enter a symbol.")
-            if side in ("BUY", "SELL") and price <= 0:
-                problems.append("Enter the trade price.")
-            fee_msg = ""
-            if auto_fees and side in ("BUY", "SELL") and price > 0 and fee_amount == 0:
-                fb = fees.trade_fees(units * price)
-                fee_amount = fb.total
-                fee_msg = (f" Fees {npr(fb.total, 2)} = commission {npr(fb.commission, 2)} + SEBON "
-                           f"{npr(fb.sebon_fee, 2)} + DP {npr(fb.dp_charge, 2)}.")
-            if side == "SELL" and symbol:
-                trial = pd.concat([tx, pd.DataFrame([{"id": 10**9, "trade_date": str(d), "symbol": symbol,
-                                                      "side": "SELL", "units": units, "price": price,
-                                                      "fees": fee_amount}])], ignore_index=True)
-                if len(portfolio.compute_positions(trial).errors) > len(res.errors):
-                    problems.append(f"You don't hold {units:g} units of {symbol} on {d}.")
-            if problems:
-                for p in problems:
-                    st.error(p, icon=":material/error:")
-            else:
-                db.add_transaction(str(d), symbol, side, units, price, fee_amount, notes)
-                if sector != "Unassigned" or symbol not in sectors:
-                    db.set_sector(symbol, sector)
-                if known and symbol not in known:
-                    flash(f"{symbol} was not in the latest price list - check the spelling.",
-                          ":material/warning:")
-                flash(f"Saved {side} {units:g} {symbol}.{fee_msg}")
-                st.rerun()
-
+        _trade_tab()
         with st.expander("Fee calculator", icon=":material/calculate:"):
             c = st.columns(2)
             calc_units = c[0].number_input("Units", min_value=1.0, step=1.0, value=100.0, key="calc_units")
@@ -380,35 +551,10 @@ def page_transactions():
                             npr(amount - fb.total, 2)],
                 }).set_index("Item"))
             st.caption(fees.RATES_NOTE)
-
     with t_div:
-        with st.form("add_dividend", clear_on_submit=True, border=False):
-            c = st.columns(4)
-            div_date = c[0].date_input("Date credited", value=date.today(), max_value=date.today())
-            div_symbol = c[1].text_input("Symbol", placeholder="e.g. NABIL", key="div_symbol").strip().upper()
-            div_amount = c[2].number_input("Amount (Rs.)", min_value=0.0, step=1.0, value=0.0,
-                                           help="Enter the amount credited after tax.")
-            div_notes = c[3].text_input("Notes", placeholder="optional", key="div_notes")
-            div_submitted = st.form_submit_button("Save dividend", type="primary", icon=":material/save:")
-        st.caption("Dividends don't change your units or cost. They are added to Total P/L.")
-
-        if div_submitted:
-            problems = []
-            if not div_symbol:
-                problems.append("Enter a symbol.")
-            if div_amount <= 0:
-                problems.append("Enter the amount credited (more than Rs. 0).")
-            if problems:
-                for p in problems:
-                    st.error(p, icon=":material/error:")
-            else:
-                # If no units were held on that date, compute_positions reports it on every page.
-                db.add_dividend(str(div_date), div_symbol, div_amount, div_notes)
-                flash(f"Saved dividend {npr(div_amount, 2)} for {div_symbol}.")
-                st.rerun()
-
+        _dividend_tab()
     with t_io:
-        st.subheader("From MeroShare", icon=":material/account_balance:")
+        st.subheader("From MeroShare", icon=":material/account_balance:", anchor=False)
         st.caption("In MeroShare open **My Transaction History**, pick the full date range and export "
                    "it as CSV. MeroShare has no prices, so you fill in what you paid or received before "
                    "saving. Its dates are settlement dates (usually 2 trading days after the trade) - "
@@ -417,7 +563,7 @@ def page_transactions():
         if ms_file is not None:
             _meroshare_review(ms_file)
 
-        st.subheader("From a CSV file", icon=":material/table_view:")
+        st.subheader("From a CSV file", icon=":material/table_view:", anchor=False)
         st.caption("Columns: trade_date, symbol, side (BUY/SELL/BONUS/DIVIDEND), units, price, fees, "
                    "optional amount, sector and notes. DIVIDEND rows use units 0, price 0 and "
                    "amount = cash credited after tax.")
@@ -433,11 +579,13 @@ def page_transactions():
             if not tx.empty:
                 st.download_button("Export CSV", tx.drop(columns=["id"]).to_csv(index=False),
                                    "transactions.csv", "text/csv", icon=":material/download:")
-
     with t_sec:
+        sectors = db.sectors()
         held = valued["symbol"].tolist() if not valued.empty else []
         if not held:
             st.caption("Sectors can be set once you hold some stocks.")
+        else:
+            st.caption("Sectors drive the sector allocation chart and the sector risk rule.")
         with st.grid(3, min_column_width=200, gap="small"):
             for s in held:
                 cur = sectors.get(s, "Unassigned")
@@ -448,34 +596,7 @@ def page_transactions():
                     flash(f"{s} sector set to {new}.")
                     st.rerun()
 
-    with st.container(border=True):
-        st.subheader("All transactions")
-        if tx.empty:
-            st.caption("No transactions yet. Add one above or load the sample data.")
-            return
-        show = tx.sort_values(["trade_date", "id"], ascending=False)
-        st.dataframe(
-            styled_table(show, money={"price": 2, "fees": 2, "amount": 2}, units=["units"]),
-            hide_index=True, alt="All recorded transactions, newest first",
-            column_config={
-                "id": st.column_config.NumberColumn("ID", width="small"),
-                "trade_date": "Date",
-                "symbol": "Symbol",
-                "side": "Type",
-                "units": "Units",
-                "price": "Price",
-                "fees": "Fees",
-                "amount": "Dividend",
-                "notes": "Notes",
-            })
-        labels = {int(r.id): f"#{r.id} · {r.trade_date} · {r.side} {r.symbol}" for r in show.itertuples()}
-        with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
-            del_id = st.selectbox("Delete a transaction", list(labels), format_func=labels.get,
-                                  width=360)
-            if st.button("Delete", icon=":material/delete:"):
-                db.delete_transaction(int(del_id))
-                flash(f"Deleted {labels[int(del_id)]}.", ":material/delete:")
-                st.rerun()
+    _transactions_table()
 
 
 def _meroshare_review(ms_file) -> None:
@@ -561,46 +682,101 @@ def _import_csv(df: pd.DataFrame):
     st.rerun()
 
 
+# ------------------------------------------------------------ holdings
+def _stock_detail(sym: str) -> None:
+    d = insights.position_detail(sym, tx, res, valued)
+    h = d["holding"] or {}
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.subheader(sym, icon=":material/query_stats:", anchor=False, width="content")
+            if h.get("sector"):
+                st.badge(h["sector"], color="gray")
+            st.page_link(PAGE_HIST, label="Price history", icon=":material/candlestick_chart:",
+                         query_params={"symbol": sym})
+        with st.grid(4, min_column_width=160, gap="small"):
+            st.metric("Units", fmt_units(h.get("units")), border=True)
+            st.metric("Avg cost", npr(h.get("avg_cost"), 2), border=True,
+                      help=insights.GLOSSARY["Cost / invested"])
+            st.metric("LTP", npr(h.get("ltp"), 2), border=True, help=insights.GLOSSARY["LTP"])
+            st.metric("Unrealized P/L", npr(h.get("unrealized_pl"), sign=True), pct(h.get("unrealized_pct")),
+                      border=True)
+            st.metric("Realized P/L", npr(d["realized_pl"], sign=True), border=True)
+            st.metric("Dividends", npr(d["dividends"]), border=True)
+            st.metric("Est. CGT so far", npr(d["est_cgt"]), border=True, help=tax.CGT_NOTE)
+            st.metric("Weight", pct(h.get("weight_pct"), sign=False), border=True,
+                      help=insights.GLOSSARY["Weight"])
+        left, right = st.columns([1, 1.4])
+        with left:
+            st.markdown("**Open lots** (sold first → last)")
+            st.dataframe(
+                styled_table(d["lots"], money={"cost": 0, "cost_per_unit": 2}, units=["units"]),
+                hide_index=True, alt=f"Open FIFO lots for {sym}",
+                column_config={"date": st.column_config.DateColumn("Bought"), "units": "Units",
+                               "cost": "Cost", "cost_per_unit": "Cost / unit",
+                               "held_days": st.column_config.NumberColumn("Days held"),
+                               "long_term_in_days": st.column_config.NumberColumn(
+                                   "Long-term in", format="%d days",
+                                   help=f"Days until the lot has been held more than "
+                                        f"{tax.LONG_TERM_AFTER_DAYS} days (lower CGT rate). 0 = already.")})
+        with right:
+            st.markdown("**Transactions**")
+            st.dataframe(
+                styled_table(d["transactions"].drop(columns=["symbol"]),
+                             money={"price": 2, "fees": 2, "amount": 2}, units=["units"]),
+                hide_index=True, alt=f"Transactions for {sym}",
+                column_config={"id": st.column_config.NumberColumn("ID", width="small"),
+                               "trade_date": "Date", "side": "Type", "units": "Units", "price": "Price",
+                               "fees": "Fees", "amount": "Dividend", "notes": "Notes"})
+
+
 def page_holdings():
     page_header("Holdings & P/L", ":material/account_balance_wallet:",
                 "What you own, what it cost, what it is worth, and what you have earned.")
+    if tx.empty:
+        empty_state("No holdings yet", "Add trades on the Transactions page to see them here.")
+        return
 
     with st.container(border=True):
-        st.subheader("Current holdings")
+        st.subheader("Current holdings", anchor=False)
         if valued.empty:
-            st.caption("No holdings yet.")
+            st.caption("You don't hold any shares right now.")
         else:
+            st.caption(":material/touch_app: Select a row to see its lots, dividends and history.")
             show = valued[["symbol", "sector", "units", "avg_cost", "cost_basis", "ltp", "market_value",
                            "unrealized_pl", "unrealized_pct", "dividends", "weight_pct", "first_buy"]]
-            st.dataframe(
+            event = st.dataframe(
                 styled_table(show, money={"avg_cost": 2, "cost_basis": 0, "ltp": 2, "market_value": 0,
                                           "dividends": 0},
                              signed={"unrealized_pl": 0}, pcts=["unrealized_pct"], units=["units"],
                              colored=["unrealized_pl", "unrealized_pct"]),
                 hide_index=True, alt="Current holdings with cost, value, profit and dividends",
+                key="hold_table", on_select="rerun", selection_mode="single-row",
                 column_config={
                     "symbol": st.column_config.Column("Symbol", pinned=True),
                     "sector": "Sector",
                     "units": "Units",
-                    "avg_cost": "Avg cost",
+                    "avg_cost": st.column_config.Column("Avg cost", help=insights.GLOSSARY["Cost / invested"]),
                     "cost_basis": "Cost",
-                    "ltp": st.column_config.Column("LTP", help="Latest downloaded price"),
+                    "ltp": st.column_config.Column("LTP", help=insights.GLOSSARY["LTP"]),
                     "market_value": "Value",
-                    "unrealized_pl": "Unrealized P/L",
+                    "unrealized_pl": st.column_config.Column("Unrealized P/L",
+                                                             help=insights.GLOSSARY["Unrealized P/L"]),
                     "unrealized_pct": "Unrealized %",
-                    "dividends": st.column_config.Column("Dividends",
-                                                             help="Cash credited after tax"),
+                    "dividends": st.column_config.Column("Dividends", help=insights.GLOSSARY["Dividends"]),
                     "weight_pct": st.column_config.ProgressColumn("Weight", format="%.1f%%",
                                                                   min_value=0, max_value=100),
                     "first_buy": st.column_config.DateColumn("First buy"),
                 })
             st.caption("Cost uses First-In-First-Out. Buy cost includes fees; bonus shares cost Rs. 0. "
                        "Dividends are cash credited after tax and do not change units or cost.")
+            picked = [i for i in (event.selection.rows if event else []) if i < len(show)]
+            if picked:
+                _stock_detail(show.iloc[picked[0]]["symbol"])
 
     left, right = st.columns(2)
     with left, st.container(border=True, height="stretch"):
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.subheader("Realized profit / loss", width="content")
+            st.subheader("Realized profit / loss", width="content", anchor=False)
             if not res.realized.empty:
                 st.badge(npr(summary["realized_pl"], sign=True),
                          color="green" if summary["realized_pl"] >= 0 else "red")
@@ -636,7 +812,7 @@ def page_holdings():
 
     with right, st.container(border=True, height="stretch"):
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.subheader("Dividends received", width="content")
+            st.subheader("Dividends received", width="content", anchor=False)
             if not res.dividends.empty:
                 st.badge(npr(summary["dividends_received"]), color="green")
         if res.dividends.empty:
@@ -659,23 +835,29 @@ def page_holdings():
             st.caption("Amounts credited after tax, including stocks you no longer hold.")
 
 
+# ------------------------------------------------------------ price history
 def page_history():
     page_header("Price history", ":material/candlestick_chart:",
-                "Daily prices from MeroLagani, with your own buys and sells marked.", show_prices=False)
+                "Daily prices from MeroLagani, with your own buys, sells and average cost marked.",
+                show_prices=False)
     held = valued["symbol"].tolist() if not valued.empty else []
-    all_syms = sorted(set(held) | (set(prices["symbol"]) if not prices.empty else set()))
+    all_syms = sorted(set(held) | set(SYMBOL_OPTIONS))
     if not all_syms:
         empty_state("Nothing to chart yet", "Refresh prices or add a holding first.")
         return
+    wanted = str(st.query_params.get("symbol", "")).upper()
+    with_history = [s for s in held if not db.history(s).empty]
+    default = (wanted if wanted in all_syms else with_history[0] if with_history
+               else held[0] if held else all_syms[0])
     with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
-        sym = st.selectbox("Symbol", all_syms, index=all_syms.index(held[0]) if held else 0, width=240)
+        sym = st.selectbox("Symbol", all_syms, index=all_syms.index(default), width=240)
         days = st.segmented_control("Period", [90, 180, 365, 730], default=365, required=True,
                                     format_func=lambda d: f"{d // 365}Y" if d >= 365 else f"{d // 30}M")
         download = st.button("Download history", icon=":material/download:")
     if download:
         try:
             with st.spinner(f"Downloading {sym} history from MeroLagani..."):
-                h = market.fetch_history(sym, days)
+                h = market.fetch_history(sym, int(days))
             if h.empty:
                 st.warning("Source returned no history for this symbol.", icon=":material/warning:")
             else:
@@ -683,12 +865,19 @@ def page_history():
         except market.MarketDataError as e:
             st.error(f"{e}. Showing saved history, if any.", icon=":material/error:")
 
+    pos = valued.set_index("symbol").loc[sym].to_dict() if sym in held else None
+    if pos:
+        st.caption(f":material/account_balance_wallet: You hold **{fmt_units(pos['units'])}** units at an "
+                   f"average cost of **{npr(pos['avg_cost'], 2)}** · LTP {npr(pos['ltp'], 2)} · "
+                   f"unrealized {npr(pos['unrealized_pl'], sign=True)} ({pct(pos['unrealized_pct'])})")
+
     hist = db.history(sym)
     with st.container(border=True):
         if hist.empty:
             st.caption("No saved history yet - click **Download history**.")
         else:
-            cutoff = pd.Timestamp.today().normalize() - pd.Timedelta(days=int(days))
+            # datetime.timedelta: pd.Timedelta(days=...) warns under this pandas/NumPy combination.
+            cutoff = pd.Timestamp.today().normalize() - timedelta(days=int(days))
             h = hist[hist["date"] >= cutoff].copy()
             if h.empty:
                 h = hist.copy()
@@ -708,13 +897,17 @@ def page_history():
                           row=1, col=1)
             fig.add_trace(go.Bar(x=h["date"], y=h["volume"], name="Volume", marker_color="#94A3B8",
                                  showlegend=False), row=2, col=1)
-            mine = tx[(tx["symbol"] == sym) & (tx["side"].isin(["BUY", "SELL"]))]
+            mine = tx[(tx["symbol"] == sym) & (tx["side"].isin(["BUY", "SELL"]))] if not tx.empty else tx
             for side, color, symb in (("BUY", GAIN, "triangle-up"), ("SELL", LOSS, "triangle-down")):
-                m = mine[mine["side"] == side]
+                m = mine[mine["side"] == side] if not mine.empty else mine
                 if not m.empty:
                     fig.add_trace(go.Scatter(x=pd.to_datetime(m["trade_date"]), y=m["price"], mode="markers",
                                              name=f"My {side.lower()}s",
                                              marker=dict(color=color, size=12, symbol=symb)), row=1, col=1)
+            if pos and pos.get("avg_cost"):
+                fig.add_hline(y=pos["avg_cost"], line_dash="dot", line_width=1.5, row=1, col=1,
+                              annotation_text=f"Your avg cost {npr(pos['avg_cost'], 2)}",
+                              annotation_position="top left")
             fig.update_layout(height=560, xaxis_rangeslider_visible=False, margin=dict(l=0, r=0, t=8, b=0),
                               legend=dict(orientation="h", y=1.04, x=0), hovermode="x unified")
             fig.update_yaxes(title_text="Rs.", row=1, col=1)
@@ -723,17 +916,20 @@ def page_history():
             s = risk.stock_stats(h["close"])
             with st.grid(5, min_column_width=150, gap="small"):
                 st.metric("Period return", pct(s.get("return_pct")), border=True)
-                st.metric("Annual volatility", pct(s.get("annual_volatility_pct"), sign=False), border=True)
-                st.metric("Max drawdown", pct(s.get("max_drawdown_pct")), border=True)
+                st.metric("Annual volatility", pct(s.get("annual_volatility_pct"), sign=False), border=True,
+                          help=insights.GLOSSARY["Volatility"])
+                st.metric("Max drawdown", pct(s.get("max_drawdown_pct")), border=True,
+                          help=insights.GLOSSARY["Max drawdown"])
                 st.metric("Period high", npr(s.get("high"), 2), border=True)
                 st.metric("Period low", npr(s.get("low"), 2), border=True)
 
     with st.container(border=True):
-        st.subheader("Whole-portfolio risk from history")
+        st.subheader("Whole-portfolio risk from history", anchor=False)
         st.caption("Downloads history for every holding, then measures volatility and worst fall "
                    "using today's weights. Used by the risk check and AI insights.")
-        if st.button("Download history for all holdings", icon=":material/cloud_download:") and held:
-            prog = st.progress(0.0)
+        if st.button("Download history for all holdings", icon=":material/cloud_download:",
+                     disabled=not held):
+            prog = st.progress(0.0, text="Starting...")
             for i, s in enumerate(held):
                 try:
                     h = market.fetch_history(s, 365)
@@ -741,7 +937,7 @@ def page_history():
                         db.save_history(s, h, "MeroLagani")
                 except market.MarketDataError as e:
                     st.warning(str(e), icon=":material/warning:")
-                prog.progress((i + 1) / len(held))
+                prog.progress((i + 1) / len(held), text=f"{s} ({i + 1} of {len(held)})")
         saved = {s: db.history(s) for s in held}
         closes = {s: h.set_index("date")["close"] for s, h in saved.items() if not h.empty}
         stats = risk.portfolio_history_stats(valued, closes)
@@ -757,6 +953,7 @@ def page_history():
             st.caption("Not enough saved history yet.")
 
 
+# ------------------------------------------------------------ AI
 def page_ai():
     page_header("AI insights", ":material/auto_awesome:",
                 "Claude explains your numbers in plain language. It only sees the computed figures "
@@ -773,7 +970,7 @@ def page_ai():
                   border=True, help="1 ÷ sum of squared weights. Lower means more concentrated.")
 
     with st.container(border=True):
-        st.subheader("About you", icon=":material/person:")
+        st.subheader("About you", icon=":material/person:", anchor=False)
         st.caption("Makes the explanation personal. Nothing here changes the numbers.")
         goal = st.selectbox("Main goal", ["Long-term growth", "Regular dividend income",
                                           "Short-term trading", "Saving for a specific purchase"])
