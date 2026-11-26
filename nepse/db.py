@@ -9,20 +9,28 @@ import pandas as pd
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "portfolio.db"
 
-VALID_SIDES = ("BUY", "SELL", "BONUS")
+VALID_SIDES = ("BUY", "SELL", "BONUS", "DIVIDEND")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS transactions (
+# DIVIDEND rows: units = price = fees = 0 and `amount` = cash credited to the bank (after tax).
+# Every other row: units > 0 and amount is NULL.
+_TX_TABLE = """
+CREATE TABLE IF NOT EXISTS {name} (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     trade_date  TEXT    NOT NULL,              -- YYYY-MM-DD
     symbol      TEXT    NOT NULL,
-    side        TEXT    NOT NULL CHECK (side IN ('BUY','SELL','BONUS')),
-    units       REAL    NOT NULL CHECK (units > 0),
+    side        TEXT    NOT NULL CHECK (side IN ('BUY','SELL','BONUS','DIVIDEND')),
+    units       REAL    NOT NULL CHECK (units >= 0),
     price       REAL    NOT NULL CHECK (price >= 0),
     fees        REAL    NOT NULL DEFAULT 0 CHECK (fees >= 0),
+    amount      REAL,
     notes       TEXT    DEFAULT '',
-    created_at  TEXT    NOT NULL
+    created_at  TEXT    NOT NULL,
+    CHECK ((side = 'DIVIDEND' AND units = 0 AND price = 0 AND fees = 0 AND amount > 0)
+        OR (side <> 'DIVIDEND' AND units > 0 AND amount IS NULL))
 );
+"""
+
+SCHEMA = _TX_TABLE.format(name="transactions") + """
 CREATE TABLE IF NOT EXISTS symbols (
     symbol  TEXT PRIMARY KEY,
     sector  TEXT NOT NULL DEFAULT 'Unassigned'
@@ -62,14 +70,48 @@ class PortfolioDB:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self._migrate_transactions()
         self.conn.executescript(SCHEMA)
         self.conn.commit()
+
+    def _migrate_transactions(self) -> None:
+        """Upgrade a pre-dividend `transactions` table in place (after backing the file up).
+
+        SQLite cannot change a CHECK constraint, so the table is rebuilt and every row is
+        copied with its original id.
+        """
+        row = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'").fetchone()
+        if row is None or "DIVIDEND" in row["sql"]:
+            return
+        if str(self.path) != ":memory:":
+            bak = self.path.with_name(self.path.name + ".bak")
+            if bak.exists():
+                bak = self.path.with_name(
+                    f"{self.path.name}.{datetime.now().strftime('%Y%m%d%H%M%S')}.bak")
+            dst = sqlite3.connect(str(bak))
+            try:
+                self.conn.backup(dst)
+            finally:
+                dst.close()
+        self.conn.executescript(
+            "BEGIN;"
+            + _TX_TABLE.format(name="transactions_new")
+            + "INSERT INTO transactions_new (id, trade_date, symbol, side, units, price, fees,"
+              " notes, created_at)"
+              " SELECT id, trade_date, symbol, side, units, price, fees, notes, created_at"
+              " FROM transactions;"
+              "DROP TABLE transactions;"
+              "ALTER TABLE transactions_new RENAME TO transactions;"
+              "COMMIT;")
 
     # ---------- transactions ----------
     def add_transaction(self, trade_date: str, symbol: str, side: str, units: float,
                         price: float, fees: float = 0.0, notes: str = "") -> int:
         symbol = symbol.strip().upper()
         side = side.strip().upper()
+        if side == "DIVIDEND":
+            raise ValueError("record dividends with add_dividend(date, symbol, amount)")
         if side not in VALID_SIDES:
             raise ValueError(f"side must be one of {VALID_SIDES}")
         if not symbol:
@@ -87,13 +129,34 @@ class PortfolioDB:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def add_dividend(self, trade_date: str, symbol: str, amount: float, notes: str = "") -> int:
+        """Cash dividend credited to the bank (after tax). Does not change units or cost."""
+        symbol = symbol.strip().upper()
+        if not symbol:
+            raise ValueError("symbol is required")
+        try:
+            amount = float(amount)
+        except (TypeError, ValueError):
+            raise ValueError("dividend amount must be a number") from None
+        if not amount > 0:  # also rejects NaN
+            raise ValueError("dividend amount must be greater than 0")
+        day = str(pd.Timestamp(trade_date).date())  # raises if not a valid date
+        cur = self.conn.execute(
+            "INSERT INTO transactions (trade_date, symbol, side, units, price, fees, amount, notes,"
+            " created_at) VALUES (?,?,'DIVIDEND',0,0,0,?,?,?)",
+            (day, symbol, amount, notes or "", utc_now_iso()),
+        )
+        self.conn.execute("INSERT OR IGNORE INTO symbols (symbol) VALUES (?)", (symbol,))
+        self.conn.commit()
+        return int(cur.lastrowid)
+
     def delete_transaction(self, tx_id: int) -> None:
         self.conn.execute("DELETE FROM transactions WHERE id = ?", (int(tx_id),))
         self.conn.commit()
 
     def transactions(self) -> pd.DataFrame:
         df = pd.read_sql_query(
-            "SELECT id, trade_date, symbol, side, units, price, fees, notes FROM transactions"
+            "SELECT id, trade_date, symbol, side, units, price, fees, amount, notes FROM transactions"
             " ORDER BY trade_date, id", self.conn)
         return df
 

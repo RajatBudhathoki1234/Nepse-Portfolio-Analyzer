@@ -4,6 +4,8 @@ Conventions (documented in README):
   * BUY   cost = units * price + fees
   * BONUS cost = 0 (bonus shares lower your average cost)
   * SELL  proceeds = units * price - fees; cost removed First-In-First-Out
+  * DIVIDEND  cash credited to the bank (after tax), stored in `amount`. It does not change
+    units or cost basis; it is added to Total P/L.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ class PortfolioResult:
     holdings: pd.DataFrame
     realized: pd.DataFrame
     errors: list[str] = field(default_factory=list)
+    dividends: pd.DataFrame = field(default_factory=lambda: _empty_dividends())
 
 
 EPS = 1e-9
@@ -32,10 +35,10 @@ EPS = 1e-9
 
 def compute_positions(tx: pd.DataFrame) -> PortfolioResult:
     lots: dict[str, deque[Lot]] = defaultdict(deque)
-    realized_rows, errors = [], []
+    realized_rows, dividend_rows, errors = [], [], []
 
     if tx is None or tx.empty:
-        return PortfolioResult(_empty_holdings(), _empty_realized(), [])
+        return PortfolioResult(_empty_holdings(), _empty_realized(), [], _empty_dividends())
 
     tx = tx.copy()
     tx["trade_date"] = pd.to_datetime(tx["trade_date"])
@@ -44,6 +47,19 @@ def compute_positions(tx: pd.DataFrame) -> PortfolioResult:
 
     for r in tx.itertuples(index=False):
         sym, side = str(r.symbol).upper(), str(r.side).upper()
+        if side == "DIVIDEND":
+            # Cash only: lots (units and cost) are deliberately left untouched.
+            amount = getattr(r, "amount", None)
+            amount = float(amount) if amount is not None and not pd.isna(amount) else 0.0
+            if amount <= 0:
+                errors.append(f"{r.trade_date.date()} DIVIDEND {sym}: amount missing or not above "
+                              f"Rs. 0 - row ignored.")
+                continue
+            if sum(l.units for l in lots[sym]) <= EPS:
+                errors.append(f"{r.trade_date.date()} DIVIDEND {sym}: no units held on that date. "
+                              f"The dividend is counted; check for a missing BUY/BONUS entry.")
+            dividend_rows.append({"date": r.trade_date.date(), "symbol": sym, "amount": amount})
+            continue
         units, price, fees = float(r.units), float(r.price), float(getattr(r, "fees", 0) or 0)
         if side in ("BUY", "BONUS"):
             cost = 0.0 if side == "BONUS" else units * price + fees
@@ -86,16 +102,26 @@ def compute_positions(tx: pd.DataFrame) -> PortfolioResult:
 
     holdings = pd.DataFrame(hold_rows) if hold_rows else _empty_holdings()
     realized = pd.DataFrame(realized_rows) if realized_rows else _empty_realized()
-    return PortfolioResult(holdings.sort_values("symbol").reset_index(drop=True), realized, errors)
+    dividends = pd.DataFrame(dividend_rows) if dividend_rows else _empty_dividends()
+    return PortfolioResult(holdings.sort_values("symbol").reset_index(drop=True), realized, errors,
+                           dividends)
+
+
+def dividends_by_symbol(dividends: pd.DataFrame | None) -> pd.Series:
+    """Total cash dividends per symbol, including stocks no longer held."""
+    if dividends is None or dividends.empty:
+        return pd.Series(dtype=float, name="dividends")
+    return dividends.groupby("symbol")["amount"].sum().rename("dividends")
 
 
 def value_holdings(holdings: pd.DataFrame, prices: pd.DataFrame,
-                   sectors: dict[str, str] | None = None) -> pd.DataFrame:
+                   sectors: dict[str, str] | None = None,
+                   dividends: pd.DataFrame | None = None) -> pd.DataFrame:
     """Attach latest prices. Holdings with no downloaded price keep NaN value - never guessed."""
     sectors = sectors or {}
     if holdings.empty:
         return holdings.assign(ltp=[], market_value=[], unrealized_pl=[], unrealized_pct=[],
-                               sector=[], weight_pct=[], day_change=[])
+                               sector=[], weight_pct=[], day_change=[], dividends=[])
     p = prices[["symbol", "ltp", "prev_close"]] if not prices.empty else \
         pd.DataFrame(columns=["symbol", "ltp", "prev_close"])
     df = holdings.merge(p, on="symbol", how="left")
@@ -106,16 +132,21 @@ def value_holdings(holdings: pd.DataFrame, prices: pd.DataFrame,
     df["sector"] = df["symbol"].map(sectors).fillna("Unassigned")
     total = df["market_value"].sum(skipna=True)
     df["weight_pct"] = df["market_value"] / total * 100 if total else float("nan")
+    # A stock with no recorded dividend really received Rs. 0, so 0 (not NaN) is correct here.
+    df["dividends"] = df["symbol"].map(dividends_by_symbol(dividends)).fillna(0.0)
     return df
 
 
-def summarize(valued: pd.DataFrame, realized: pd.DataFrame) -> dict:
+def summarize(valued: pd.DataFrame, realized: pd.DataFrame,
+              dividends: pd.DataFrame | None = None) -> dict:
     priced = valued[valued["ltp"].notna()] if not valued.empty else valued
     invested = float(valued["cost_basis"].sum()) if not valued.empty else 0.0
     invested_priced = float(priced["cost_basis"].sum()) if not priced.empty else 0.0
     value = float(priced["market_value"].sum()) if not priced.empty else 0.0
     unreal = value - invested_priced
     real = float(realized["realized_pl"].sum()) if not realized.empty else 0.0
+    # Dividends are cash already received, so they count even for sold or unpriced stocks.
+    divs = float(dividends["amount"].sum()) if dividends is not None and not dividends.empty else 0.0
     return {
         "holdings_count": int(len(valued)),
         "unpriced_symbols": sorted(valued.loc[valued["ltp"].isna(), "symbol"].tolist())
@@ -125,7 +156,8 @@ def summarize(valued: pd.DataFrame, realized: pd.DataFrame) -> dict:
         "unrealized_pl": unreal,
         "unrealized_pct": unreal / invested_priced * 100 if invested_priced else 0.0,
         "realized_pl": real,
-        "total_pl": unreal + real,
+        "dividends_received": divs,
+        "total_pl": unreal + real + divs,
         "day_change": float(priced["day_change"].sum(skipna=True)) if not priced.empty else 0.0,
     }
 
@@ -143,3 +175,8 @@ def _empty_holdings() -> pd.DataFrame:
 def _empty_realized() -> pd.DataFrame:
     return pd.DataFrame(columns=["date", "symbol", "units", "sell_price", "proceeds",
                                  "cost_basis", "realized_pl", "realized_pct"])
+
+
+def _empty_dividends() -> pd.DataFrame:
+    return pd.DataFrame({"date": pd.Series(dtype=object), "symbol": pd.Series(dtype=str),
+                         "amount": pd.Series(dtype=float)})

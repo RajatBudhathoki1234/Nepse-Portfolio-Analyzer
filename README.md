@@ -14,9 +14,9 @@ the whole portfolio at once.
 
 | Page | What it does |
 |---|---|
-| **Dashboard** | Market value, invested cost, unrealized/realized/total P/L, today's change, allocation by stock and sector, P/L by holding, rule-based risk check |
-| **Transactions** | Add BUY / SELL / BONUS trades with fees, delete, import/export CSV, load sample data, set sectors. Blocks sales of shares you don't hold. |
-| **Holdings & P/L** | Per-holding units, average cost, LTP, value, unrealized P/L, weight; realized P/L per sale |
+| **Dashboard** | Market value, invested cost, unrealized/realized P/L, dividends received, total P/L, today's change, allocation by stock and sector, P/L by holding, rule-based risk check |
+| **Transactions** | Add BUY / SELL / BONUS trades with fees, record cash dividends, delete, import/export CSV, load sample data, set sectors. Blocks sales of shares you don't hold. |
+| **Holdings & P/L** | Per-holding units, average cost, LTP, value, unrealized P/L, dividends, weight; realized P/L per sale; dividends per stock |
 | **Price History** | Daily candlestick chart with 20/50-day averages, volume, your own buy/sell points, return, volatility and max drawdown; whole-portfolio volatility and drawdown |
 | **AI Insights** | Sends the computed numbers plus your goal, horizon and risk tolerance to Claude for a personal explanation (English or Nepali). Shows exactly what was sent. |
 
@@ -41,7 +41,10 @@ the whole portfolio at once.
 - **BUY** cost = units × price + fees (enter the total from your broker bill: commission, SEBON fee, DP charge)
 - **BONUS** shares cost Rs. 0, which lowers your average cost. Record IPO and rights shares as BUY at the price you paid.
 - **SELL** proceeds = units × price − fees. Cost is removed **First-In-First-Out**.
+- **DIVIDEND** = the cash dividend credited to your bank **after tax**. It does not change units or cost.
+  In CSV files, use units 0, price 0 and put the cash in the `amount` column.
 - **Realized P/L** = proceeds − FIFO cost of the units sold. **Unrealized P/L** = units held × LTP − remaining cost.
+- **Total P/L** = unrealized + realized + dividends received (dividends from stocks you have sold still count).
 - P/L is **before capital gains tax**.
 - **Risk check:** fixed rules in `nepse/risk.py → THRESHOLDS`. A flag is raised for one stock above 25%,
   one sector above 40%, fewer than 5 holdings, a holding down more than 20%, annual volatility above 30%,
@@ -73,9 +76,11 @@ streamlit run app.py
 ```
 
 Your browser opens at <http://localhost:8501>. Then:
-1. Click **🔄 Refresh prices** in the sidebar.
-2. Go to **Transactions** → *Import from CSV / load sample data* → **Load sample transactions** (made-up trades), or add your own.
-3. Open **Dashboard**, **Price History** (click *Download history*) and **AI Insights**.
+1. Click **Refresh prices** in the sidebar.
+2. Go to **Transactions** → *Import / export* tab → **Load sample transactions** (made-up trades), or add your own.
+3. Open **Dashboard**, **Price history** (click *Download history*) and **AI insights**.
+
+The app has a light and a dark theme: switch in the ⋮ menu → *Settings*.
 
 On macOS or Linux, use `source .venv/bin/activate` and `export ANTHROPIC_API_KEY=...` instead.
 

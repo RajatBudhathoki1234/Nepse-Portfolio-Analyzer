@@ -70,6 +70,121 @@ def test_missing_price_is_not_guessed():
     assert s["market_value"] == 0
 
 
+# ------------------------------------------------------------ cash dividends (checked by hand)
+def with_amount(rows):
+    return pd.DataFrame(rows, columns=["id", "trade_date", "symbol", "side", "units", "price",
+                                       "fees", "amount"])
+
+
+# 2025-07-20: 165 NABIL units held (100 + 50 + 15 bonus) x Rs. 10 per share = Rs. 1,650 credited
+HAND_CHECK_DIV = pd.concat([
+    HAND_CHECK.assign(amount=None),
+    with_amount([(5, "2025-07-20", "NABIL", "DIVIDEND", 0, 0, 0, 1_650)]),
+], ignore_index=True)
+
+
+def test_dividend_does_not_change_units_or_cost_and_adds_to_total_pl():
+    res = portfolio.compute_positions(HAND_CHECK_DIV)
+    assert res.errors == []
+    h = res.holdings.iloc[0]
+    assert h["units"] == pytest.approx(45)
+    assert h["cost_basis"] == pytest.approx(16_872)
+    assert h["avg_cost"] == pytest.approx(16_872 / 45)
+    assert res.realized.iloc[0]["realized_pl"] == pytest.approx(10_252)
+    assert res.dividends["amount"].sum() == pytest.approx(1_650)
+
+    prices = pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0], "prev_close": [540.0]})
+    v = portfolio.value_holdings(res.holdings, prices, {}, res.dividends)
+    assert v.loc[0, "dividends"] == pytest.approx(1_650)
+    assert v.loc[0, "unrealized_pl"] == pytest.approx(7_878)       # unchanged by the dividend
+    s = portfolio.summarize(v, res.realized, res.dividends)
+    assert s["dividends_received"] == pytest.approx(1_650)
+    assert s["total_pl"] == pytest.approx(19_780)                  # 7,878 + 10,252 + 1,650
+
+
+def test_dividend_on_fully_sold_stock_still_counts():
+    # NTC: buy 10 x 900 = 9,000; sell 10 x 950 = 9,500 -> realized +500; dividend Rs. 95
+    tx = with_amount([(1, "2025-01-01", "NTC", "BUY", 10, 900, 0, None),
+                      (2, "2025-03-01", "NTC", "DIVIDEND", 0, 0, 0, 95),
+                      (3, "2025-05-01", "NTC", "SELL", 10, 950, 0, None)])
+    res = portfolio.compute_positions(tx)
+    assert res.holdings.empty
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame(columns=["symbol", "ltp", "prev_close"]))
+    s = portfolio.summarize(v, res.realized, res.dividends)
+    assert s["realized_pl"] == pytest.approx(500)
+    assert s["dividends_received"] == pytest.approx(95)
+    assert s["total_pl"] == pytest.approx(595)
+
+
+def test_dividend_with_no_units_held_is_counted_but_flagged():
+    res = portfolio.compute_positions(with_amount([(1, "2025-01-01", "XYZ", "DIVIDEND", 0, 0, 0, 50)]))
+    assert res.dividends["amount"].sum() == 50
+    assert "no units held" in res.errors[0]
+
+
+def test_db_dividend_roundtrip():
+    db = PortfolioDB(":memory:")
+    db.add_transaction("2025-01-10", "NABIL", "BUY", 10, 500, 5)
+    db.add_dividend("2025-06-01", "nabil", 95.0, "after tax")
+    tx = db.transactions()
+    d = tx[tx["side"] == "DIVIDEND"].iloc[0]
+    assert d["symbol"] == "NABIL" and d["amount"] == 95.0 and d["units"] == 0
+    assert pd.isna(tx[tx["side"] == "BUY"].iloc[0]["amount"])
+    res = portfolio.compute_positions(tx)
+    assert res.holdings.iloc[0]["units"] == 10 and res.holdings.iloc[0]["cost_basis"] == 5_005
+    with pytest.raises(ValueError):
+        db.add_dividend("2025-06-01", "NABIL", 0)
+    with pytest.raises(ValueError):
+        db.add_transaction("2025-06-01", "NABIL", "DIVIDEND", 1, 95)
+
+
+OLD_TX_SCHEMA = """
+CREATE TABLE transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, trade_date TEXT NOT NULL, symbol TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('BUY','SELL','BONUS')),
+    units REAL NOT NULL CHECK (units > 0), price REAL NOT NULL CHECK (price >= 0),
+    fees REAL NOT NULL DEFAULT 0 CHECK (fees >= 0), notes TEXT DEFAULT '', created_at TEXT NOT NULL);
+"""
+
+
+def test_old_database_is_backed_up_and_migrated(tmp_path):
+    import sqlite3
+    path = tmp_path / "portfolio.db"
+    con = sqlite3.connect(path)
+    con.executescript(OLD_TX_SCHEMA)
+    con.execute("INSERT INTO transactions VALUES (7, '2025-01-10', 'NABIL', 'BUY', 10, 500, 5, 'x', 'now')")
+    con.commit()
+    con.close()
+
+    db = PortfolioDB(path)
+    assert (tmp_path / "portfolio.db.bak").exists()
+    tx = db.transactions()
+    assert tx.loc[0, "id"] == 7 and tx.loc[0, "notes"] == "x"
+    db.add_dividend("2025-06-01", "NABIL", 95)
+    assert db.add_transaction("2025-07-01", "NABIL", "BUY", 1, 500) > 7   # ids keep counting up
+    db.conn.close()
+    assert len(PortfolioDB(path).transactions()) == 3                      # reopen: no re-migration
+
+
+def test_ai_payload_includes_dividends():
+    from nepse import ai
+    res = portfolio.compute_positions(HAND_CHECK_DIV)
+    prices = pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0], "prev_close": [540.0]})
+    v = portfolio.value_holdings(res.holdings, prices, {}, res.dividends)
+    s = portfolio.summarize(v, res.realized, res.dividends)
+    p = ai.build_payload(s, v, res.realized, {}, {}, {}, res.dividends)
+    assert p["summary"]["dividends_received"] == 1_650
+    assert p["dividends_by_symbol"] == {"NABIL": 1_650}
+    assert p["holdings"][0]["dividends"] == 1_650
+
+
+def test_sample_csv_dividends_are_valid():
+    sample = pd.read_csv(Path(__file__).parent.parent / "sample_data" / "sample_transactions.csv")
+    res = portfolio.compute_positions(sample.reset_index().rename(columns={"index": "id"}))
+    assert res.errors == []
+    assert res.dividends["amount"].sum() == pytest.approx(1_045 + 380)
+
+
 # ------------------------------------------------------------ parsing
 def test_parse_sharesansar_fixture():
     prices, as_of = market.parse_sharesansar((FIX / "sharesansar.html").read_text())
@@ -127,3 +242,7 @@ def test_risk_flags_concentration():
     assert "Only 3 priced holdings" in text         # diversification rule
     assert "NICA is down -25.0%" in text            # loss rule
     assert out["level"] == "High"
+    # UI severities mirror the rule points; the plain `flags` list is unchanged
+    assert [d["text"] for d in out["flag_details"]] == out["flags"]
+    assert [d["severity"] for d in out["flag_details"]] == ["high", "high", "medium", "medium"]
+    assert out["score"] == 25 + 20 + 15 + 5

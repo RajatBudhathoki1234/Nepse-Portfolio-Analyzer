@@ -80,52 +80,60 @@ def stock_stats(close: pd.Series) -> dict:
     }
 
 
+def _severity(points: int) -> str:
+    """Display severity of one flag, fixed by the points its rule adds to the score."""
+    return "high" if points >= 20 else "medium" if points > 0 else "info"
+
+
 def assess(valued: pd.DataFrame, hist_stats: dict | None = None, t: dict = THRESHOLDS) -> dict:
-    """Return {'score': 0-100, 'level': str, 'flags': [..], 'metrics': {..}}."""
+    """Return {'score': 0-100, 'level': str, 'flags': [..], 'flag_details': [..], 'metrics': {..}}.
+
+    `flag_details` repeats each flag as {'text', 'points', 'severity'} for the UI.
+    """
     hist_stats = hist_stats or {}
     conc = concentration(valued)
-    flags, score = [], 0
+    details: list[dict] = []
+
+    def flag(text: str, points: int) -> None:
+        details.append({"text": text, "points": points, "severity": _severity(points)})
+
     if not conc:
         return {"score": None, "level": "Unknown", "flags": ["No priced holdings yet."],
+                "flag_details": [{"text": "No priced holdings yet.", "points": 0, "severity": "info"}],
                 "metrics": {}}
 
     n = int((valued["market_value"].fillna(0) > 0).sum())
     if conc["largest_position_pct"] > t["max_single_stock_pct"]:
-        score += 25
-        flags.append(f"{conc['largest_position']} is {conc['largest_position_pct']:.1f}% of the "
-                     f"portfolio (rule: above {t['max_single_stock_pct']:.0f}% is concentrated).")
+        flag(f"{conc['largest_position']} is {conc['largest_position_pct']:.1f}% of the "
+             f"portfolio (rule: above {t['max_single_stock_pct']:.0f}% is concentrated).", 25)
     if conc["top_sector_pct"] > t["max_sector_pct"]:
-        score += 20
-        flags.append(f"{conc['top_sector']} sector is {conc['top_sector_pct']:.1f}% of the "
-                     f"portfolio (rule: above {t['max_sector_pct']:.0f}%).")
+        flag(f"{conc['top_sector']} sector is {conc['top_sector_pct']:.1f}% of the "
+             f"portfolio (rule: above {t['max_sector_pct']:.0f}%).", 20)
     if n < t["min_holdings"]:
-        score += 15
-        flags.append(f"Only {n} priced holdings (rule: fewer than {t['min_holdings']} is thin "
-                     f"diversification).")
+        flag(f"Only {n} priced holdings (rule: fewer than {t['min_holdings']} is thin "
+             f"diversification).", 15)
     losers = valued[valued["unrealized_pct"] < t["big_loss_pct"]]
     for r in losers.itertuples():
-        score += 5
-        flags.append(f"{r.symbol} is down {r.unrealized_pct:.1f}% from your average cost "
-                     f"(rule: worse than {t['big_loss_pct']:.0f}%).")
+        flag(f"{r.symbol} is down {r.unrealized_pct:.1f}% from your average cost "
+             f"(rule: worse than {t['big_loss_pct']:.0f}%).", 5)
     vol = hist_stats.get("annual_volatility_pct")
     if vol is not None and vol > t["high_volatility_pct"]:
-        score += 20
-        flags.append(f"Estimated annual volatility is {vol:.1f}% (rule: above "
-                     f"{t['high_volatility_pct']:.0f}%).")
+        flag(f"Estimated annual volatility is {vol:.1f}% (rule: above "
+             f"{t['high_volatility_pct']:.0f}%).", 20)
     mdd = hist_stats.get("max_drawdown_pct")
     if mdd is not None and mdd < t["deep_drawdown_pct"]:
-        score += 15
-        flags.append(f"Worst fall in the period was {mdd:.1f}% (rule: worse than "
-                     f"{t['deep_drawdown_pct']:.0f}%).")
+        flag(f"Worst fall in the period was {mdd:.1f}% (rule: worse than "
+             f"{t['deep_drawdown_pct']:.0f}%).", 15)
     unassigned = valued.loc[valued["sector"] == "Unassigned", "symbol"].tolist()
     if unassigned:
-        flags.append("Sector not set for: " + ", ".join(unassigned)
-                     + " - sector checks are less accurate until you set them.")
+        flag("Sector not set for: " + ", ".join(unassigned)
+             + " - sector checks are less accurate until you set them.", 0)
 
-    score = min(score, 100)
+    score = min(sum(d["points"] for d in details), 100)
     level = "Low" if score < 25 else "Moderate" if score < 50 else "High"
     metrics = {**conc, **hist_stats, "priced_holdings": n}
-    return {"score": score, "level": level, "flags": flags, "metrics": _round(metrics)}
+    return {"score": score, "level": level, "flags": [d["text"] for d in details],
+            "flag_details": details, "metrics": _round(metrics)}
 
 
 def _round(d):

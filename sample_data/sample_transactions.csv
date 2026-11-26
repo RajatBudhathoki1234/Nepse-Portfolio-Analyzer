@@ -1,11 +1,13 @@
-trade_date,symbol,side,units,price,fees,sector,notes
-2025-01-12,NABIL,BUY,100,520,230,Commercial Banks,SAMPLE - made-up trade for demo
-2025-02-03,NICA,BUY,80,410,140,Commercial Banks,SAMPLE - made-up trade for demo
-2025-02-20,GBIME,BUY,150,230,150,Commercial Banks,SAMPLE - made-up trade for demo
-2025-03-10,UPPER,BUY,60,260,70,Hydropower,SAMPLE - made-up trade for demo
-2025-04-15,CHCL,BUY,40,480,85,Hydropower,SAMPLE - made-up trade for demo
-2025-05-08,NLIC,BUY,30,720,95,Life Insurance,SAMPLE - made-up trade for demo
-2025-06-22,NTC,BUY,20,880,80,Others,SAMPLE - made-up trade for demo
-2025-08-01,NABIL,BONUS,10,0,0,Commercial Banks,SAMPLE - bonus shares
-2025-10-14,UPPER,SELL,30,300,55,Hydropower,SAMPLE - made-up trade for demo
-2026-01-20,NABIL,BUY,50,500,110,Commercial Banks,SAMPLE - made-up trade for demo
+trade_date,symbol,side,units,price,fees,amount,sector,notes
+2025-01-12,NABIL,BUY,100,520,230,,Commercial Banks,SAMPLE - made-up trade for demo
+2025-02-03,NICA,BUY,80,410,140,,Commercial Banks,SAMPLE - made-up trade for demo
+2025-02-20,GBIME,BUY,150,230,150,,Commercial Banks,SAMPLE - made-up trade for demo
+2025-03-10,UPPER,BUY,60,260,70,,Hydropower,SAMPLE - made-up trade for demo
+2025-04-15,CHCL,BUY,40,480,85,,Hydropower,SAMPLE - made-up trade for demo
+2025-05-08,NLIC,BUY,30,720,95,,Life Insurance,SAMPLE - made-up trade for demo
+2025-06-22,NTC,BUY,20,880,80,,Others,SAMPLE - made-up trade for demo
+2025-08-01,NABIL,BONUS,10,0,0,,Commercial Banks,SAMPLE - bonus shares
+2025-10-14,UPPER,SELL,30,300,55,,Hydropower,SAMPLE - made-up trade for demo
+2025-11-05,NABIL,DIVIDEND,0,0,0,1045,Commercial Banks,SAMPLE - made-up cash dividend (110 units x Rs. 10 less 5% tax)
+2025-12-10,NICA,DIVIDEND,0,0,0,380,Commercial Banks,SAMPLE - made-up cash dividend (80 units x Rs. 5 less 5% tax)
+2026-01-20,NABIL,BUY,50,500,110,,Commercial Banks,SAMPLE - made-up trade for demo

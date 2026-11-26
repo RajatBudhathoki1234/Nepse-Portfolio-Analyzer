@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 
+from nepse.portfolio import dividends_by_symbol
+
 DEFAULT_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 DISCLAIMER = "Educational analysis, not investment advice."
 
@@ -18,6 +20,8 @@ Nepal Stock Exchange (NEPSE) understand their own portfolio.
 Hard rules:
 - Use ONLY the numbers in the JSON you are given. Never invent, estimate or "recall" prices,
   returns, dividends, news or company facts. If something is missing, say it is missing.
+- Dividends in the JSON are cash the investor recorded as credited to their bank (after tax).
+  Do not estimate dividend yields, expected or future dividends.
 - Do not do new arithmetic beyond simple comparisons of the given numbers.
 - Never tell the user to buy, sell or hold a specific stock, and never give price targets.
   You may describe risks, trade-offs and questions worth considering (e.g. "your banking
@@ -44,20 +48,24 @@ def get_api_key(explicit: str | None = None) -> str | None:
 
 
 def build_payload(summary: dict, valued, realized, risk: dict, data_info: dict,
-                  profile: dict) -> dict:
+                  profile: dict, dividends=None) -> dict:
     cols = ["symbol", "sector", "units", "avg_cost", "ltp", "market_value",
-            "weight_pct", "unrealized_pl", "unrealized_pct"]
+            "weight_pct", "unrealized_pl", "unrealized_pct", "dividends"]
+    if valued is not None:
+        cols = [c for c in cols if c in valued.columns]
     holdings = [] if valued is None or valued.empty else (
         valued[cols].round(2).astype(object).where(valued[cols].notna(), None).to_dict("records"))
     realized_by_symbol = {} if realized is None or realized.empty else (
         realized.groupby("symbol")["realized_pl"].sum().round(2).to_dict())
+    divs_by_symbol = {k: float(v) for k, v in dividends_by_symbol(dividends).round(2).items()}
     return {
         "market_data": data_info,
         "investor_profile": profile,
         "summary": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in summary.items()},
         "holdings": holdings,
         "realized_pl_by_symbol": realized_by_symbol,
-        "risk_assessment": risk,
+        "dividends_by_symbol": divs_by_symbol,  # includes stocks no longer held
+        "risk_assessment": {k: v for k, v in risk.items() if k != "flag_details"},  # UI-only copy
     }
 
 
