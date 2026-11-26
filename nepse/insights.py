@@ -33,42 +33,101 @@ GLOSSARY = {
 }
 
 
+class _English:
+    """Default formatter/translator. nepse.i18n.UI provides the same methods for Nepali."""
+
+    @staticmethod
+    def T(s: str) -> str:
+        return s
+
+    npr = staticmethod(npr)
+    pct = staticmethod(pct)
+
+    @staticmethod
+    def num(x, spec: str) -> str:
+        return format(x, spec)
+
+    @staticmethod
+    def date(d) -> str:
+        return str(pd.Timestamp(d).date())
+
+
+EN = _English()
+
+
 # ------------------------------------------------------------------ dashboard summary
-def headline(summary: dict, valued: pd.DataFrame, t: dict = THRESHOLDS) -> list[tuple[str, str]]:
+def headline(summary: dict, valued: pd.DataFrame, t: dict = THRESHOLDS, ui=EN) -> list[tuple[str, str]]:
     """Short sentences about the portfolio as (material icon, markdown text). Numbers only from inputs."""
     out: list[tuple[str, str]] = []
     total = summary["total_pl"]
-    parts = (f"unrealized {npr(summary['unrealized_pl'], sign=True)}, realized "
-             f"{npr(summary['realized_pl'], sign=True)}, dividends {npr(summary['dividends_received'])}")
+    parts = dict(u=ui.npr(summary["unrealized_pl"], sign=True), r=ui.npr(summary["realized_pl"], sign=True),
+                 d=ui.npr(summary["dividends_received"]))
     if total >= 0:
-        out.append((":material/trending_up:", f"You're **up {npr(total)}** overall ({parts})."))
+        out.append((":material/trending_up:", ui.T(
+            "You're **up {total}** overall (unrealized {u}, realized {r}, dividends {d}).").format(
+            total=ui.npr(total), **parts)))
     else:
-        out.append((":material/trending_down:", f"You're **down {npr(abs(total))}** overall ({parts})."))
+        out.append((":material/trending_down:", ui.T(
+            "You're **down {total}** overall (unrealized {u}, realized {r}, dividends {d}).").format(
+            total=ui.npr(abs(total)), **parts)))
 
     if summary.get("day_change"):
-        word = "up" if summary["day_change"] > 0 else "down"
-        out.append((":material/today:", f"Since the previous close your holdings are {word} "
-                                        f"{npr(abs(summary['day_change']))}."))
+        tpl = ("Since the previous close your holdings are up {x}." if summary["day_change"] > 0
+               else "Since the previous close your holdings are down {x}.")
+        out.append((":material/today:", ui.T(tpl).format(x=ui.npr(abs(summary["day_change"])))))
 
     priced = valued[valued["market_value"].notna()] if not valued.empty else valued
     if not priced.empty:
         top = priced.loc[priced["weight_pct"].idxmax()]
-        text = f"**{top['symbol']}** is your biggest holding at {top['weight_pct']:.1f}% of priced value"
+        w = ui.num(top["weight_pct"], ".1f") + "%"
         if top["weight_pct"] > t["max_single_stock_pct"]:
-            text += f" - above the {t['max_single_stock_pct']:.0f}% guideline"
-        out.append((":material/pie_chart:", text + "."))
+            text = ui.T("**{sym}** is your biggest holding at {w} of priced value - above the {lim} "
+                        "guideline.").format(sym=top["symbol"], w=w,
+                                             lim=ui.num(t["max_single_stock_pct"], ".0f") + "%")
+        else:
+            text = ui.T("**{sym}** is your biggest holding at {w} of priced value.").format(sym=top["symbol"], w=w)
+        out.append((":material/pie_chart:", text))
         ranked = priced.dropna(subset=["unrealized_pct"]).sort_values("unrealized_pct")
         if len(ranked) >= 2:
             best, worst = ranked.iloc[-1], ranked.iloc[0]
-            out.append((":material/leaderboard:",
-                        f"Best: **{best['symbol']}** ({pct(best['unrealized_pct'])}) · "
-                        f"Weakest: **{worst['symbol']}** ({pct(worst['unrealized_pct'])}) vs your cost."))
+            out.append((":material/leaderboard:", ui.T(
+                "Best: **{b}** ({bp}) · Weakest: **{w}** ({wp}) vs your cost.").format(
+                b=best["symbol"], bp=ui.pct(best["unrealized_pct"]),
+                w=worst["symbol"], wp=ui.pct(worst["unrealized_pct"]))))
 
     missing = summary.get("unpriced_symbols") or []
     if missing:
-        out.append((":material/help:", f"{len(missing)} holding(s) have no downloaded price and are "
-                                       "left out of the totals."))
+        out.append((":material/help:", ui.T(
+            "{n} holding(s) have no downloaded price and are left out of the totals.").format(
+            n=ui.num(len(missing), "d"))))
     return out
+
+
+# ------------------------------------------------------------------ watchlist
+def watchlist_view(watch: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
+    """Watched symbols with their latest SAVED prices. Missing prices stay NaN (shown as a dash)."""
+    cols = ["symbol", "note", "added_on", "added_price", "ltp", "change_pct", "since_added_pct",
+            "low_52w", "high_52w", "range_pos_pct", "market_as_of"]
+    if watch is None or watch.empty:
+        return pd.DataFrame(columns=cols)
+    p = prices if prices is not None and not prices.empty else pd.DataFrame(
+        columns=["symbol", "ltp", "prev_close", "change_pct", "high_52w", "low_52w", "market_as_of"])
+    p = p[[c for c in ["symbol", "ltp", "prev_close", "change_pct", "high_52w", "low_52w", "market_as_of"]
+           if c in p.columns]]
+    df = watch.merge(p, on="symbol", how="left", suffixes=("", "_src"))
+    for c in ("ltp", "prev_close", "change_pct", "high_52w", "low_52w", "added_price"):
+        if c not in df:
+            df[c] = float("nan")
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    # Today's change from our own two saved prices when we have both; else the source's figure.
+    computed = (df["ltp"] - df["prev_close"]) / df["prev_close"].where(df["prev_close"] > 0) * 100
+    df["change_pct"] = computed.fillna(df["change_pct"])
+    df["since_added_pct"] = (df["ltp"] / df["added_price"].where(df["added_price"] > 0) - 1) * 100
+    span = (df["high_52w"] - df["low_52w"]).where(lambda s: s > 0)
+    df["range_pos_pct"] = ((df["ltp"] - df["low_52w"]) / span * 100).clip(0, 100)
+    if "market_as_of" not in df:
+        df["market_as_of"] = None
+    return df[cols]
 
 
 # ------------------------------------------------------------------ add-trade preview
@@ -90,18 +149,18 @@ class TradePreview:
 
 
 def trade_preview(tx: pd.DataFrame, side: str, symbol: str, trade_date, units: float,
-                  price: float, typed_fees: float = 0.0, auto_fees: bool = True) -> TradePreview:
+                  price: float, typed_fees: float = 0.0, auto_fees: bool = True, ui=EN) -> TradePreview:
     side, symbol = side.upper(), (symbol or "").strip().upper()
     held = portfolio.held_units(tx, symbol, on=trade_date) if symbol else 0.0
     p = TradePreview(side=side, held=held)
     if not symbol:
-        p.problems.append("Choose a symbol.")
+        p.problems.append(ui.T("Choose a symbol."))
     if not units or units <= 0:
-        p.problems.append("Enter the number of units.")
+        p.problems.append(ui.T("Enter the number of units."))
     if side == "BONUS":
         return p
     if not price or price <= 0:
-        p.problems.append("Enter the price per unit.")
+        p.problems.append(ui.T("Enter the price per unit."))
         return p
     p.amount = units * price
     if typed_fees and typed_fees > 0:
@@ -112,8 +171,8 @@ def trade_preview(tx: pd.DataFrame, side: str, symbol: str, trade_date, units: f
     p.cash = p.amount + p.fees if side == "BUY" else p.amount - p.fees
     if side == "SELL" and symbol:
         if units > held + EPS:
-            p.problems.append(f"You hold {held:g} units of {symbol} on {pd.Timestamp(trade_date).date()}, "
-                              f"so you can't sell {units:g}.")
+            p.problems.append(ui.T("You hold {held} units of {sym} on {d}, so you can't sell {units}.").format(
+                held=ui.num(held, "g"), sym=symbol, d=ui.date(trade_date), units=ui.num(units, "g")))
         else:
             before = tx[pd.to_datetime(tx["trade_date"]) <= pd.Timestamp(trade_date)] if not tx.empty else tx
             trial = pd.concat([before, pd.DataFrame([{

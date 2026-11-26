@@ -383,6 +383,139 @@ def test_filter_transactions_and_position_detail():
     assert list(d["transactions"]["id"]) == [4, 3, 2, 1]  # newest first
 
 
+# ------------------------------------------------------------ value over time (checked by hand)
+def _closes(d):
+    return {s: pd.Series(v, index=pd.to_datetime(list(idx))) for s, (idx, v) in d.items()}
+
+
+VH_TX = tx_frame([(1, "2025-01-01", "A", "BUY", 10, 100, 0),     # cost 1,000
+                  (2, "2025-01-03", "B", "BUY", 5, 200, 0),      # cost 1,000
+                  (3, "2025-01-06", "A", "SELL", 5, 115, 0)])    # realized 5 x 115 - 500 = +75
+VH_CLOSES = _closes({"A": (["2025-01-01", "2025-01-02", "2025-01-03", "2025-01-06"], [100, 110, 120, 115]),
+                     "B": (["2025-01-03", "2025-01-06"], [210, 220])})
+
+
+def test_value_history_matches_hand_calculation():
+    from nepse import history
+    vh = history.value_history(VH_TX.assign(amount=None), VH_CLOSES)
+    d = vh.daily.set_index("date")
+    day = lambda s: pd.Timestamp(s).date()   # noqa: E731
+    assert d.loc[day("2025-01-01"), "market_value"] == pytest.approx(1_000)        # 10 x 100
+    assert d.loc[day("2025-01-02"), "unrealized_pl"] == pytest.approx(100)         # 10 x 110 - 1,000
+    assert d.loc[day("2025-01-03"), "market_value"] == pytest.approx(2_250)        # 10 x 120 + 5 x 210
+    r = d.loc[day("2025-01-06")]
+    assert r["market_value"] == pytest.approx(1_675)      # 5 x 115 + 5 x 220
+    assert r["cost"] == pytest.approx(1_500)              # 500 left of A + 1,000 of B
+    assert r["realized_pl"] == pytest.approx(75)
+    assert r["total_pl"] == pytest.approx(250)            # 175 unrealized + 75 realized
+    assert vh.skipped_days == 0 and vh.missing_symbols == []
+
+
+def test_value_history_skips_days_without_a_real_price_and_counts_dividends():
+    from nepse import history
+    closes = dict(VH_CLOSES, B=pd.Series([220], index=pd.to_datetime(["2025-01-06"])))   # no B close on 01-03
+    tx = pd.concat([VH_TX.assign(amount=None),
+                    pd.DataFrame([{"id": 4, "trade_date": "2025-01-06", "symbol": "B", "side": "DIVIDEND",
+                                   "units": 0, "price": 0, "fees": 0, "amount": 30}])], ignore_index=True)
+    vh = history.value_history(tx, closes)
+    dates = [str(x) for x in vh.daily["date"]]
+    assert "2025-01-03" not in dates and vh.skipped_days == 1 and vh.missing_symbols == ["B"]
+    assert vh.daily.iloc[-1]["total_pl"] == pytest.approx(280)     # 250 + Rs. 30 dividend
+
+
+def test_period_change_compares_profit_not_new_money():
+    from nepse import history
+    daily = history.value_history(VH_TX.assign(amount=None), VH_CLOSES).daily
+    ch = history.period_change(daily, 3)          # 2025-01-06 vs last day on/before 2025-01-03
+    assert str(ch["then_date"]) == "2025-01-03"
+    assert ch["value_change"] == pytest.approx(1_675 - 2_250)    # fell: half of A was sold
+    assert ch["profit_change"] == pytest.approx(250 - 250)       # but profit didn't change
+    assert history.period_change(daily, 30) is None              # not enough history
+
+
+# ------------------------------------------------------------ watchlist + settings
+def test_watchlist_price_when_added_comes_from_saved_snapshot():
+    from nepse import insights
+    db = PortfolioDB(":memory:")
+    db.save_snapshot(pd.DataFrame({"symbol": ["NABIL"], "ltp": [500.0]}), "ShareSansar", "2026-11-20")
+    db.add_watch("nabil", "tip from a friend", on="2026-11-20")
+    db.add_watch("NEWCO", "", on="2026-11-20")                 # no saved price -> NULL, never guessed
+    db.add_watch("NABIL", "updated note")                       # re-adding keeps the original price/date
+    db.save_snapshot(pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0], "prev_close": [540.0],
+                                   "high_52w": [600.0], "low_52w": [400.0]}), "ShareSansar", "2026-11-25")
+    w = db.watchlist().set_index("symbol")
+    assert w.loc["NABIL", "added_price"] == 500 and w.loc["NABIL", "note"] == "updated note"
+    assert w.loc["NABIL", "added_on"] == "2026-11-20" and pd.isna(w.loc["NEWCO", "added_price"])
+    v = insights.watchlist_view(db.watchlist(), db.latest_prices()).set_index("symbol")
+    assert v.loc["NABIL", "since_added_pct"] == pytest.approx(10)          # 550 / 500 - 1
+    assert v.loc["NABIL", "change_pct"] == pytest.approx(10 / 540 * 100)   # (550 - 540) / 540
+    assert v.loc["NABIL", "range_pos_pct"] == pytest.approx(75)            # (550 - 400) / (600 - 400)
+    assert pd.isna(v.loc["NEWCO", "ltp"]) and pd.isna(v.loc["NEWCO", "since_added_pct"])
+    db.remove_watch("newco")
+    assert list(db.watchlist()["symbol"]) == ["NABIL"]
+
+
+def test_settings_roundtrip():
+    db = PortfolioDB(":memory:")
+    assert db.get_setting("lang", "en") == "en"
+    db.set_setting("lang", "ne")
+    db.set_setting("lang", "en")
+    assert db.get_setting("lang") == "en"
+
+
+# ------------------------------------------------------------ Nepali interface
+def _ui_strings():
+    """Every literal passed to T()/ui.T() in app.py and nepse/insights.py, plus strings
+    translated by value (constants, sector names, the two day-change sentences)."""
+    import ast
+    from nepse import fees, tax
+    root = Path(__file__).parent.parent
+    out = set()
+    for f in ("app.py", "nepse/insights.py"):
+        for node in ast.walk(ast.parse((root / f).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
+                if name == "T" and isinstance(node.args[0].value, str):
+                    out.add(node.args[0].value)
+    sectors = ["Unassigned", "Commercial Banks", "Development Banks", "Finance", "Microfinance",
+               "Life Insurance", "Non-Life Insurance", "Hydropower", "Manufacturing & Processing",
+               "Hotels & Tourism", "Trading", "Investment", "Mutual Fund", "Others"]
+    return out | {fees.RATES_NOTE, tax.CGT_NOTE, *sectors,
+                  "Since the previous close your holdings are up {x}.",
+                  "Since the previous close your holdings are down {x}."}
+
+
+def test_every_ui_string_has_a_nepali_translation_with_same_placeholders():
+    import re
+    from nepse.i18n_ne import NE
+    strings = _ui_strings()
+    missing = sorted(s for s in strings if s not in NE)
+    assert missing == [], f"{len(missing)} strings have no Nepali translation: {missing[:5]}"
+    ph = lambda s: sorted(re.findall(r"\{(\w*)\}", s))   # noqa: E731
+    bad = [s for s in strings if ph(s) != ph(NE[s]) or s.count("**") != NE[s].count("**")]
+    assert bad == [], f"placeholder/markdown mismatch in: {bad[:3]}"
+
+
+def test_nepali_number_formatting_and_sentences():
+    from nepse import i18n, insights
+    ne = i18n.UI("ne")
+    assert ne.npr(12_34_567) == "रु. १२,३४,५६७"           # Nepali digits, lakh grouping kept
+    assert ne.npr(-24_750, sign=True) == "-रु. २४,७५०"
+    assert ne.npr(None) == "—" and ne.pct(6.0606) == "+६.०६%"
+    assert ne.date("2025-09-15") == "२०२५-०९-१५"
+    assert i18n.UI("en").npr(12_34_567) == "Rs. 12,34,567"
+    assert ne.T("Buy") == "खरिद" and ne.T("no such string") == "no such string"   # falls back to English
+    res = portfolio.compute_positions(HAND_CHECK)
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0],
+                                                             "prev_close": [540.0]}), {})
+    first = insights.headline(portfolio.summarize(v, res.realized), v, ui=ne)[0][1]
+    assert first == "समग्रमा तपाईं **रु. १८,१३० नाफामा** हुनुहुन्छ (अप्राप्त +रु. ७,८७८, प्राप्त +रु. १०,२५२, लाभांश रु. ०)।"
+    p = insights.trade_preview(HAND_CHECK, "SELL", "NABIL", "2025-10-01", 50, 600, ui=ne)
+    assert p.problems[0] == "२०२५-१०-०१ मा तपाईंसँग NABIL को ४५ कित्ता मात्र छ, त्यसैले ५० कित्ता बेच्न मिल्दैन।"
+    assert set(ne.glossary) and "अप्राप्त नाफा/नोक्सान" in ne.glossary
+
+
 # ------------------------------------------------------------ parsing
 def test_parse_sharesansar_fixture():
     prices, as_of = market.parse_sharesansar((FIX / "sharesansar.html").read_text())

@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS price_snapshots (
     fetched_at    TEXT NOT NULL  -- when this app downloaded it (UTC ISO)
 );
 CREATE INDEX IF NOT EXISTS idx_snap_symbol ON price_snapshots(symbol, fetched_at);
+CREATE TABLE IF NOT EXISTS watchlist (
+    symbol            TEXT PRIMARY KEY,
+    added_on          TEXT NOT NULL,     -- YYYY-MM-DD
+    note              TEXT DEFAULT '',
+    added_price       REAL,              -- saved LTP when added (NULL if none was downloaded)
+    added_price_date  TEXT               -- market date that price is for, per the source
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS price_history (
     symbol      TEXT NOT NULL,
     date        TEXT NOT NULL,
@@ -204,6 +215,42 @@ class PortfolioDB:
             "SELECT source, market_as_of, fetched_at FROM price_snapshots ORDER BY id DESC LIMIT 1"
         ).fetchone()
         return dict(row) if row else None
+
+    # ---------- watchlist ----------
+    def add_watch(self, symbol: str, note: str = "", on: str | None = None) -> None:
+        """Add (or update the note of) a watched symbol. The 'price when added' is the latest
+        SAVED snapshot price for it - never fetched or guessed here; NULL if none exists."""
+        symbol = symbol.strip().upper()
+        if not symbol:
+            raise ValueError("symbol is required")
+        day = str(pd.Timestamp(on).date()) if on else str(datetime.now().date())   # local date
+        row = self.conn.execute(
+            "SELECT ltp, market_as_of FROM price_snapshots WHERE symbol = ? ORDER BY id DESC LIMIT 1",
+            (symbol,)).fetchone()
+        self.conn.execute(
+            "INSERT INTO watchlist (symbol, added_on, note, added_price, added_price_date) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(symbol) DO UPDATE SET note = excluded.note",
+            (symbol, day, note or "", row["ltp"] if row else None, row["market_as_of"] if row else None))
+        self.conn.commit()
+
+    def remove_watch(self, symbol: str) -> None:
+        self.conn.execute("DELETE FROM watchlist WHERE symbol = ?", (symbol.strip().upper(),))
+        self.conn.commit()
+
+    def watchlist(self) -> pd.DataFrame:
+        return pd.read_sql_query(
+            "SELECT symbol, added_on, note, added_price, added_price_date FROM watchlist ORDER BY symbol",
+            self.conn)
+
+    # ---------- settings ----------
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)"
+                          " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(value)))
+        self.conn.commit()
 
     # ---------- price history ----------
     def save_history(self, symbol: str, hist: pd.DataFrame, source: str) -> int:

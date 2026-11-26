@@ -19,7 +19,10 @@ portfolio at once.
 - `nepse/fees.py` - broker commission / SEBON / DP fee table (rates must be verified by the user)
 - `nepse/tax.py` - capital gains tax estimate (rates must be verified; never subtracted from P/L)
 - `nepse/meroshare.py` - MeroShare transaction-history CSV import (no prices; user fills them)
-- `nepse/insights.py` - rule-based dashboard sentences, add-trade preview, filters, stock detail
+- `nepse/insights.py` - rule-based dashboard sentences, add-trade preview, filters, stock detail, watchlist
+- `nepse/history.py` - portfolio value over time from saved daily closes (days without a real price are skipped)
+- `nepse/i18n.py` + `nepse/i18n_ne.py` - English/Nepali UI; wrap every visible string in T("...") and add
+  its Nepali entry (a test fails otherwise)
 - `tests/` - pytest; run `python -m pytest -q` after every change
 
 ## Rules
