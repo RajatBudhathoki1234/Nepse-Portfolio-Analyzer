@@ -7,8 +7,12 @@ npr()/pct()/fmt_units(), which keep Nepali digit grouping and switch to Devanaga
 """
 from __future__ import annotations
 
+import inspect
+import json
 import math
 import os
+import sqlite3
+import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,8 +21,38 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from nepse import ai, fees, history, i18n, insights, market, meroshare, portfolio, risk, tax
-from nepse.db import PortfolioDB
+
+def _nepse_source_mtimes() -> dict[str, float]:
+    out = {}
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None)
+        if (name == "nepse" or name.startswith("nepse.")) and f and os.path.exists(f):
+            out[name] = os.path.getmtime(f)
+    return out
+
+
+def _drop_stale_nepse_modules() -> bool:
+    """Streamlit re-runs this file on every interaction but keeps imported modules. If any nepse/*.py
+    changed on disk since it was imported (or this is a server started before this check existed),
+    drop ALL nepse modules so the imports below load one consistent, current copy. Without this, new
+    app code can call methods the old in-memory classes don't have (e.g. PortfolioDB.has_article)."""
+    pkg = sys.modules.get("nepse")
+    if pkg is None:
+        return False
+    seen = getattr(pkg, "_source_mtimes", None)
+    now = _nepse_source_mtimes()
+    if seen is not None and all(seen.get(n) == t for n, t in now.items() if n in seen):
+        return False
+    for name in [n for n in sys.modules if n == "nepse" or n.startswith("nepse.")]:
+        del sys.modules[name]
+    return True
+
+
+_drop_stale_nepse_modules()
+from nepse import advisor, ai, design, fees, history, i18n, insights, market, meroshare, news, portfolio, rebalance, reports, risk, scenario, statements, tax  # noqa: E402
+from nepse.db import PortfolioDB  # noqa: E402
+
+sys.modules["nepse"]._source_mtimes = _nepse_source_mtimes()
 
 APP_DIR = Path(__file__).resolve().parent
 SAMPLE_TX = APP_DIR / "sample_data" / "sample_transactions.csv"
@@ -30,24 +64,37 @@ SECTORS = ["Unassigned", "Commercial Banks", "Development Banks", "Finance", "Mi
            "Life Insurance", "Non-Life Insurance", "Hydropower", "Manufacturing & Processing",
            "Hotels & Tourism", "Trading", "Investment", "Mutual Fund", "Others"]
 
-# Gain / loss colours, chosen to read on both the light and the dark theme. They are never the
-# only signal: every value also carries a +/- sign, and P/L bars sit either side of zero.
-GAIN = "#16A34A"
-LOSS = "#DC2626"
 LEVEL_BADGE = {"Low": "green", "Moderate": "orange", "High": "red", "Unknown": "gray"}
 
 st.set_page_config(page_title="NEPSE Portfolio Insights", page_icon=":material/candlestick_chart:",
                    layout="wide")
 st.logo(str(APP_DIR / "assets" / "logo.svg"), size="large", icon_image=str(APP_DIR / "assets" / "icon.svg"))
 
+# ---- design system: page colours/fonts in .streamlit/config.toml, the rest in nepse/design.py.
+# Gain / loss colours follow the active appearance. They are never the only signal: every value
+# also carries a +/- sign or an arrow, and P/L bars sit either side of zero.
+MODE = st.context.theme.type or "light"
+TK = design.tokens(MODE)
+GAIN, LOSS = TK["gain"], TK["loss"]
+# Minimal CSS, only on public hooks: tabular figures for aligned numbers, and the accent rule that
+# marks AI-written panels (containers with key "aipanel_*") apart from computed data.
+st.html("""<style>
+body { font-variant-numeric: tabular-nums; }
+[class*="st-key-aipanel_"] { border-left: 3px solid #6a4ce2 !important; }
+[class*="st-key-hero"] h1 { font-size: 2.4rem; letter-spacing: -0.02em; }
+</style>""")
+
 
 # ============================================================ data access
 @st.cache_resource
-def get_db() -> PortfolioDB:
-    return PortfolioDB(os.environ.get("NEPSE_DB_PATH", APP_DIR / "data" / "portfolio.db"))
+def get_db(db_path: str, code_version: str) -> PortfolioDB:  # noqa: ARG001 - only part of the cache key
+    """Cached connection per database file. code_version is nepse/db.py's modified time plus the
+    identity of the loaded PortfolioDB class, so a reloaded class always gets a new connection."""
+    return PortfolioDB(db_path)
 
 
-db = get_db()
+db = get_db(str(os.environ.get("NEPSE_DB_PATH", APP_DIR / "data" / "portfolio.db")),
+            f"{Path(inspect.getfile(PortfolioDB)).stat().st_mtime}:{id(PortfolioDB)}")
 
 # ---- language: chosen in the sidebar, remembered in the database
 if "lang" not in st.session_state:
@@ -59,11 +106,8 @@ SIDE_LABEL = {"BUY": T("Buy"), "SELL": T("Sell"), "BONUS": T("Bonus shares"), "D
 SEVERITY_BADGE = {"high": ":red-badge[:material/error: " + T("High") + "]",
                   "medium": ":orange-badge[:material/warning: " + T("Medium") + "]",
                   "info": ":blue-badge[:material/info: " + T("Note") + "]"}
+SENTIMENT_BADGE = {"positive": "green", "negative": "red", "neutral": "gray"}
 LEVEL_TEXT = {"Low": T("Low"), "Moderate": T("Moderate"), "High": T("High"), "Unknown": T("Unknown")}
-
-
-def _save_lang() -> None:
-    db.set_setting("lang", st.session_state["lang"])
 
 
 # ============================================================ helpers
@@ -81,7 +125,7 @@ def pl_style(v) -> str:
 
 def styled_table(df: pd.DataFrame, money: dict | None = None, signed: dict | None = None,
                  pcts: list | None = None, units: list | None = None, colored: list | None = None,
-                 dates: list | None = None, labels: dict | None = None):
+                 dates: list | None = None, labels: dict | None = None, shares: list | None = None):
     """Pandas Styler for display text. Streamlit's number formats have no lakh grouping
     (12,34,567) or Nepali digits, so the text comes from npr(); sorting uses the real numbers."""
     fmt = {}
@@ -91,6 +135,8 @@ def styled_table(df: pd.DataFrame, money: dict | None = None, signed: dict | Non
         fmt[c] = lambda x, d=d: npr(x, d, sign=True)
     for c in pcts or []:
         fmt[c] = pct
+    for c in shares or []:          # portfolio weights: a share, never signed
+        fmt[c] = lambda x: pct(x, sign=False)
     for c in units or []:
         fmt[c] = fmt_units
     for c in dates or []:
@@ -103,8 +149,64 @@ def styled_table(df: pd.DataFrame, money: dict | None = None, signed: dict | Non
     return sty
 
 
-def show_chart(fig, alt: str) -> None:
-    st.plotly_chart(fig, width="stretch", alt=alt, config={"displayModeBar": False})
+def show_chart(fig, alt: str, zoom: bool = False) -> None:
+    """Every Plotly chart goes through here: shared styling, and a slim toolbar (zoom, pan, reset,
+    save) only on time series where zooming helps."""
+    design.style_chart(fig, MODE)
+    config = {"displaylogo": False, "displayModeBar": "hover" if zoom else False,
+              "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines"]}
+    st.plotly_chart(fig, width="stretch", alt=alt, config=config)
+
+
+def md_escape(text) -> str:
+    """Show untrusted text (headlines, AI summaries) literally in Markdown: no links, images or formatting."""
+    out = str(text or "")
+    for ch in "\\`*_[]()<>#|!~$":
+        out = out.replace(ch, "\\" + ch)
+    return out
+
+
+def ai_panel(text: str, title: str, key: str, note: str | None = None) -> None:
+    """Claude output, visually marked as AI interpretation (violet rule + badge) and split into
+    section cards when it has '### ' headings. The disclaimer moves to the footer."""
+    sections, footer = design.split_ai_sections(text)
+    with st.container(border=True, key=f"aipanel_{key}"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.markdown(f"**{title}**", width="content")
+            st.badge(T("AI interpretation"), icon=":material/auto_awesome:", color="violet")
+        st.caption(note or T("Written by Claude from the computed figures on this page. Check it against the verified numbers."))
+        titled = [x for x in sections if x[0]]
+        if len(titled) >= 2:
+            lead = [b for h, b in sections if not h and b]
+            if lead:
+                st.markdown(lead[0])
+            with st.grid(2, min_column_width=300, gap="small"):
+                for h, b in titled:
+                    with st.container(border=True, height="stretch"):
+                        st.markdown(f"**{h}**")
+                        st.markdown(b or "—")
+        else:
+            st.markdown(text if not footer else "\n\n".join(b for _, b in sections))
+        if footer:
+            st.caption(":material/info: " + T(footer))
+
+
+def show_payload(payload: dict, title: str, key: str) -> None:
+    """What Claude receives, for transparency. Built only while the expander is open (it can be
+    thousands of nodes), as a code block that uses the theme's accessible code colours."""
+    exp = st.expander(title, icon=":material/data_object:", key=f"payload_{key}", on_change="rerun")
+    with exp:
+        if exp.open:
+            st.code(json.dumps(payload, indent=2, ensure_ascii=False, default=str), language="json", height=420)
+
+
+def verified_badge() -> None:
+    st.badge(T("Computed from your data"), icon=":material/verified:", color="green")
+
+
+def gauge(score, title: str = "", height: int = 190) -> None:
+    show_chart(design.risk_gauge(score, MODE, title, height),
+               alt=T("Risk score gauge: {x} out of 100").format(x="—" if score is None else ui.num(score, "d")))
 
 
 def rs_axis(fig, values, **where) -> None:
@@ -154,7 +256,7 @@ def pl_chart(priced: pd.DataFrame):
         hovertemplate="<b>%{y}</b><br>%{text}<extra></extra>"))
     lo, hi = float(min(vals.min(), 0)), float(max(vals.max(), 0))
     span = max(abs(lo), abs(hi)) or 1.0
-    fig.update_xaxes(range=[lo - (span * 0.7 if lo < 0 else 0), hi + (span * 0.7 if hi > 0 else 0)],
+    fig.update_xaxes(range=[lo - (span * 1.15 if lo < 0 else 0), hi + (span * 1.4 if hi > 0 else 0)],
                      zeroline=True, zerolinewidth=1)
     return hbar_layout(fig, len(d))
 
@@ -195,7 +297,9 @@ def download_history(symbols: list[str], days: int = 365) -> None:
             s=s, i=ui.num(i + 1, "d"), n=ui.num(len(symbols), "d")))
 
 
-def load_state():
+@st.cache_data(show_spinner=False, max_entries=8)
+def _load_state(db_path: str, version: tuple):  # noqa: ARG001 - version is the cache key
+    """Portfolio state, recomputed only when the database changes (see PortfolioDB.data_version)."""
     tx = db.transactions()
     res = portfolio.compute_positions(tx)
     prices = db.latest_prices()
@@ -205,7 +309,43 @@ def load_state():
     return tx, res, prices, valued, summary
 
 
+def db_version() -> tuple:
+    """Cache key for data read from the DB: which connection object (a code reload opens a new one,
+    whose counters restart at zero) plus its write counters."""
+    return (id(db), *db.data_version())
+
+
+def load_state():
+    return _load_state(str(db.path), db_version())
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _saved_closes(db_path: str, version: tuple, symbols: tuple) -> dict:  # noqa: ARG001
+    """Saved daily closes per symbol (only real downloaded prices), cached until the DB changes."""
+    out = {}
+    for s in symbols:
+        h = db.history(s)
+        if not h.empty:
+            out[s] = h.set_index("date")["close"]
+    return out
+
+
+def saved_closes(symbols) -> dict:
+    return _saved_closes(str(db.path), db_version(), tuple(sorted(symbols)))
+
+
+_DATA_INFO: dict = {}   # module globals reset on every rerun, so this memo lives for one script run
+
+
 def data_info() -> dict:
+    ver = db.conn.total_changes
+    if ver not in _DATA_INFO:
+        _DATA_INFO.clear()
+        _DATA_INFO[ver] = _data_info()
+    return _DATA_INFO[ver]
+
+
+def _data_info() -> dict:
     info = db.last_fetch_info()
     if not info:
         return {"status": "no prices downloaded yet"}
@@ -230,40 +370,55 @@ def cached_value_history(tx: pd.DataFrame, closes: dict) -> history.ValueHistory
 for msg, icon in st.session_state.pop("flash", []):
     st.toast(msg, icon=icon)
 
+# ---- AI settings: one lookup shared by every AI feature. The key lives only in this browser
+# session (a plain session value, so it survives page changes); it is never shown or saved.
+st.session_state.setdefault("api_key_value", "")
+if "model_value" not in st.session_state:          # read from the DB once per session, not every rerun
+    st.session_state["model_value"] = db.get_setting("model", ai.DEFAULT_MODEL)
+API_KEY, KEY_SOURCE = ai.find_api_key(st.session_state["api_key_value"] or None)
+model = st.session_state["model_value"]
+KEY_SOURCES = {"sidebar": T("Settings (this session only)"), "environment variable": T("environment variable"),
+               "Windows environment variable": T("Windows environment variable"),
+               "Streamlit secrets": T("Streamlit secrets")}
+
 info = db.last_fetch_info()
 if "auto_refreshed" not in st.session_state:
     st.session_state["auto_refreshed"] = True
-    if info is None or (datetime.now(timezone.utc) - pd.Timestamp(info["fetched_at"]).to_pydatetime()
-                        > AUTO_REFRESH_AFTER):
+    if db.get_setting("auto_refresh", "1") == "1" and market.should_auto_refresh(pd.Timestamp(info["fetched_at"]).to_pydatetime() if info else None,
+                                  min_age=AUTO_REFRESH_AFTER):
         refresh_prices(quiet=True)
 
 with st.sidebar:
-    st.segmented_control("Language / भाषा", list(i18n.LANGS), format_func=i18n.LANGS.get, required=True,
-                         key="lang", on_change=_save_lang, width="stretch")
-    st.subheader(T("Market data"), icon=":material/monitoring:", anchor=False)
-    if st.button(T("Refresh prices"), icon=":material/refresh:", width="stretch"):
-        st.session_state.pop("price_error", None)
-        refresh_prices()
-    di = data_info()
-    if "source" in di:
-        if di["is_stale"]:
-            st.badge(T("Stale - over 4 days old"), icon=":material/schedule:", color="orange")
+    session = market.trading_session()
+    SESSION_TEXT = {"session": T("In trading hours"), "before": T("Before trading hours"),
+                    "after": T("After trading hours"), "weekend": T("Market closed today (Fri/Sat)")}
+    with st.container(border=True, gap="small"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.markdown("**" + T("NEPSE market") + "**", width="content")
+            st.badge(T("Open") if session["open"] else T("Closed"),
+                     icon=":material/radio_button_checked:" if session["open"] else ":material/do_not_disturb_on:",
+                     color="green" if session["open"] else "gray")
+        st.caption(T("{state} · {t} Nepal time").format(state=SESSION_TEXT[session["reason"]],
+                                                      t=ui.digits(session["npt"].strftime("%H:%M"))),
+                   help=T("From the regular schedule (Sun-Thu, 11:00-15:00). Public holidays are not known to the app."))
+        di = data_info()
+        if "source" in di:
+            if di["is_stale"]:
+                st.badge(T("Prices stale - over 4 days old"), icon=":material/schedule:", color="orange")
+            else:
+                st.badge(T("Prices up to date"), icon=":material/check_circle:", color="green")
+            st.caption(T("**Source:** {src}  \n**Market date (per source):** {md}  \n**Downloaded:** {dl}").format(
+                src=di["source"], md=market_date_text(di), dl=di["downloaded_at"]))
         else:
-            st.badge(T("Up to date"), icon=":material/check_circle:", color="green")
-        st.caption(T("**Source:** {src}  \n**Market date (per source):** {md}  \n**Downloaded:** {dl}").format(
-            src=di["source"], md=market_date_text(di), dl=di["downloaded_at"]))
-    else:
-        st.badge(T("No prices yet"), icon=":material/cloud_off:", color="orange")
-        st.caption(T("Click **Refresh prices** to download today's prices."))
+            st.badge(T("No prices yet"), icon=":material/cloud_off:", color="orange")
+            st.caption(T("Click **Refresh prices** to download today's prices."))
+        if st.button(T("Refresh prices"), icon=":material/refresh:", width="stretch"):
+            st.session_state.pop("price_error", None)
+            refresh_prices()
     if st.session_state.get("price_error"):
         st.error(st.session_state["price_error"][:400], title=T("Refresh failed - showing last saved prices"),
                  icon=":material/error:")
-    with st.expander(T("Claude API"), icon=":material/key:"):
-        key_input = st.text_input(T("API key"), type="password", placeholder=T("uses ANTHROPIC_API_KEY if blank"))
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            st.caption(":material/check: " + T("ANTHROPIC_API_KEY found in environment."))
-        model = st.text_input(T("Model"), value=ai.DEFAULT_MODEL)
-    st.caption(T("Educational analysis, not investment advice."))
+
 
 tx, res, prices, valued, summary = load_state()
 SYMBOL_OPTIONS = sorted(set(prices["symbol"] if not prices.empty else [])
@@ -320,7 +475,7 @@ def welcome() -> None:
     """First-run guide shown on the Dashboard while no transactions exist."""
     has_prices = not prices.empty
     with st.container(border=True):
-        st.subheader(T("Welcome - let's set up your portfolio"), icon=":material/waving_hand:", anchor=False)
+        st.header(T("Welcome - let's set up your portfolio"), icon=":material/waving_hand:", anchor=False)
         st.caption(T("Three steps and you'll see your whole portfolio in one place: value, profit, dividends and a risk check."))
         with st.grid(3, min_column_width=230, gap="medium"):
             with st.container(border=True, height="stretch"):
@@ -348,13 +503,25 @@ def welcome() -> None:
 
 
 # ============================================================ dashboard
-def _value_over_time() -> None:
+def portfolio_value_history() -> tuple[history.ValueHistory, list[str]]:
     traded = sorted(set(tx.loc[tx["side"] != "DIVIDEND", "symbol"])) if not tx.empty else []
-    saved = {s: db.history(s) for s in traded}
-    closes = {s: h.set_index("date")["close"] for s, h in saved.items() if not h.empty}
-    vh = cached_value_history(tx, closes)
+    return cached_value_history(tx, saved_closes(traded)), traded
+
+
+SPARK_DAYS = 60
+
+
+def spark(vh: history.ValueHistory, col: str) -> list | None:
+    """Last SPARK_DAYS saved trading days of one value-history column (real closes only), or None."""
+    if vh.daily.empty or col not in vh.daily:
+        return None
+    vals = vh.daily[col].tail(SPARK_DAYS).round(2).tolist()
+    return vals if len(vals) >= 5 else None
+
+
+def _value_over_time(vh: history.ValueHistory, traded: list[str]) -> None:
     with st.container(border=True):
-        st.subheader(T("Portfolio value over time"), icon=":material/show_chart:", anchor=False)
+        st.header(T("Portfolio value over time"), icon=":material/show_chart:", anchor=False)
         if vh.daily.empty:
             st.caption(T("No saved daily prices yet for your stocks. Download them to see how your portfolio has changed over time."))
             if st.button(T("Download price history"), icon=":material/cloud_download:", key="vh_dl_all"):
@@ -383,17 +550,17 @@ def _value_over_time() -> None:
             d = d[d["date"] >= d["date"].max() - timedelta(days=back)]
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=d["date"], y=d["cost"], name=T("Invested (cost)"), mode="lines",
-                                 line=dict(width=2, dash="dot", color="#94A3B8"),
+                                 line=dict(width=2, dash="dot", color=TK["neutral"]),
                                  customdata=[npr(v) for v in d["cost"]],
                                  hovertemplate="%{customdata}<extra>" + T("Invested (cost)") + "</extra>"))
         fig.add_trace(go.Scatter(x=d["date"], y=d["market_value"], name=T("Market value"), mode="lines",
-                                 line=dict(width=2.5),
+                                 line=dict(width=2.5, color=TK["categorical"][0]),
                                  customdata=[npr(v) for v in d["market_value"]],
                                  hovertemplate="%{customdata}<extra>" + T("Market value") + "</extra>"))
         fig.update_layout(height=320, margin=dict(l=0, r=8, t=8, b=0), hovermode="x unified",
                           legend=dict(orientation="h", y=1.08, x=0))
         rs_axis(fig, list(d["cost"]) + list(d["market_value"]))
-        show_chart(fig, alt=T("Market value of your holdings and what they cost, day by day"))
+        show_chart(fig, alt=T("Market value of your holdings and what they cost, day by day"), zoom=True)
         notes = []
         if vh.skipped_days:
             notes.append(T("{n} day(s) left out because a stock you held had no saved price for them.").format(
@@ -408,6 +575,83 @@ def _value_over_time() -> None:
                 st.rerun()
 
 
+def _performers(ranked: list[dict], title: str, icon: str) -> None:
+    with st.container(border=True, height="stretch"):
+        st.markdown(f"**{title}**")
+        if not ranked:
+            st.caption(T("Needs downloaded prices."))
+            return
+        for r in ranked:
+            tone = "green" if r["unrealized_pct"] > 0 else "red" if r["unrealized_pct"] < 0 else "gray"
+            st.markdown(f"{icon} **{r['symbol']}** :{tone}[**{pct(r['unrealized_pct'])}**]  \n"
+                        f":gray[{npr(r['unrealized_pl'], sign=True)} · {pct(r['weight_pct'], sign=False)} "
+                        f"{T('of portfolio')}]")
+
+
+def _intelligence_panel(assessment: dict) -> None:
+    with st.container(border=True, height="stretch"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.markdown("**" + T("Portfolio intelligence") + "**", width="content")
+            st.badge(LEVEL_TEXT.get(assessment["level"], assessment["level"]),
+                     color=LEVEL_BADGE.get(assessment["level"], "gray"), icon=":material/shield:")
+        gauge(assessment["score"], height=170)
+        flags = assessment["flag_details"]
+        if flags:
+            for f in sorted(flags, key=lambda f: -f["points"])[:2]:
+                st.markdown(f"{SEVERITY_BADGE[f['severity']]} {f['text']}")
+            if len(flags) > 2:
+                st.caption(T("{n} more rule-based flags on Risk & rebalancing.").format(n=ui.num(len(flags) - 2, "d")))
+        else:
+            st.caption(":material/check_circle: " + T("No rule-based risk flags."))
+        if st.session_state.get("ai_text"):
+            sections, _ = design.split_ai_sections(st.session_state["ai_text"])
+            first = next((b for h, b in sections if b), "")
+            if first:
+                with st.container(key="aipanel_dash"):
+                    st.badge(T("AI interpretation"), icon=":material/auto_awesome:", color="violet")
+                    st.caption(first[:280] + ("…" if len(first) > 280 else ""))
+        with st.container(horizontal=True, gap="small"):
+            st.page_link(PAGE_REB, label=T("Risk & rebalancing"), icon=":material/balance:")
+            st.page_link(PAGE_AI, label=T("AI insights"), icon=":material/auto_awesome:")
+
+
+def _recent_activity() -> None:
+    left = right = st.grid(2, min_column_width=340, gap="medium")
+    with left, st.container(border=True, height="stretch"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.markdown("**" + T("Recent transactions") + "**", width="content")
+            st.page_link(PAGE_TX, label=T("All"), icon=":material/arrow_forward:")
+        recent = tx.sort_values(["trade_date", "id"], ascending=False).head(5).copy()
+        # Dividends and bonus shares have no trade price; show "—" rather than Rs. 0.00.
+        recent["price"] = [("—" if side in ("DIVIDEND", "BONUS") else npr(p, 2))
+                           for side, p in zip(recent["side"], recent["price"])]
+        st.dataframe(styled_table(recent[["trade_date", "symbol", "side", "units", "price"]],
+                                  units=["units"], dates=["trade_date"],
+                                  labels={"side": SIDE_LABEL}),
+                     hide_index=True, width="stretch", alt=T("Your five most recent transactions"),
+                     column_config={"trade_date": T("Date"), "symbol": T("Symbol"), "side": T("Type"),
+                                    "units": T("Units"), "price": T("Price")})
+    with right, st.container(border=True, height="stretch"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.markdown("**" + T("Market news") + "**", width="content")
+            st.page_link(PAGE_NEWS, label=T("All"), icon=":material/arrow_forward:")
+        try:
+            arts = db.news_articles().head(5)
+        except Exception:  # noqa: BLE001 - the dashboard must not fail because of the news table
+            arts = pd.DataFrame()
+        if arts.empty:
+            st.caption(T("No news saved yet. Download it on News sentiment."))
+            return
+        lang = "Nepali" if ui.ne else "English"
+        cached = news.cached_results(list(arts["id"]), db.get_cached, lang, db.get_cached_many)   # saved results only - no API call
+        for r in arts.itertuples():
+            sent = cached.get(r.id, {}).get("sentiment")
+            badge = f":{SENTIMENT_BADGE[sent]}-badge[{T(sent.capitalize())}] " if sent else ""
+            when = ui.date(str(r.published_at)[:10]) if r.published_at else "—"
+            link = f" · [{T('Open')}]({r.url})" if r.url else ""
+            st.markdown(f"{badge}{md_escape(r.title)}  \n:gray[{md_escape(r.source)} · {when}]{link}")
+
+
 def page_dashboard():
     page_header(T("Dashboard"), ":material/dashboard:", T("Your whole portfolio at a glance."))
     if tx.empty:
@@ -419,68 +663,80 @@ def page_dashboard():
         return
 
     s = summary
-    with st.container(border=True):
-        c = st.columns([1.3, 1, 1], vertical_alignment="center", gap="medium")
-        with c[0]:
-            st.caption(T("Portfolio value"))
-            st.title(npr(s["market_value"]), anchor=False)
-            dc = s["day_change"]
+    assessment = risk.assess(valued, st.session_state.get("hist_stats"))
+    vh, traded = portfolio_value_history()
+    sp_value = spark(vh, "market_value")
+    sp_unreal = spark(vh, "unrealized_pl")
+    sp_cost = spark(vh, "cost")
+    spark_help = " " + T("Line: last {n} saved trading days.").format(n=ui.num(SPARK_DAYS, "d")) if sp_value else ""
+    hero = intel = st.grid(2, min_column_width=340, gap="medium")
+    with hero, st.container(border=True, height="stretch", key="hero"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.caption(T("Portfolio value"), width="content")
+            verified_badge()
+        st.title(npr(s["market_value"]), anchor=False)
+        if sp_value:
+            st.metric(T("Market value, last {n} saved trading days").format(n=ui.num(SPARK_DAYS, "d")),
+                      "", chart_data=sp_value, chart_type="area", label_visibility="collapsed", height=70)
+        dc = s["day_change"]
+        with st.container(horizontal=True, gap="small"):
             st.badge(T("{x} since previous close").format(x=npr(dc, sign=True)),
                      icon=":material/arrow_upward:" if dc > 0 else ":material/arrow_downward:" if dc < 0
                      else ":material/remove:",
                      color="green" if dc > 0 else "red" if dc < 0 else "gray")
-        c[1].metric(T("Total profit / loss"), npr(s["total_pl"], sign=True),
-                    help=T("Unrealized + realized + dividends received, before capital gains tax."))
-        c[2].metric(T("Invested in current holdings"), npr(s["invested_cost"]),
-                    help=T("What the shares you hold now cost, including fees (FIFO)."))
+            tp = s["total_pl"]
+            st.badge(T("Total P/L {x}").format(x=npr(tp, sign=True)),
+                     icon=":material/trending_up:" if tp >= 0 else ":material/trending_down:",
+                     color="green" if tp > 0 else "red" if tp < 0 else "gray")
         for icon, text in insights.headline(s, valued, ui=ui):
             st.markdown(f"{icon} {text}")
+    with intel:
+        _intelligence_panel(assessment)
 
     with st.grid(4, min_column_width=190, gap="small"):
-        st.metric(T("Unrealized P/L"), npr(s["unrealized_pl"], sign=True), pct(s["unrealized_pct"]),
-                  border=True, height="stretch", help=ui.gloss("Unrealized P/L"))
+        st.metric(T("Invested in current holdings"), npr(s["invested_cost"]), border=True, height="stretch",
+                  help=T("What the shares you hold now cost, including fees (FIFO).") + spark_help,
+                  chart_data=sp_cost, chart_type="line")
+        st.metric(T("Unrealized P/L"), npr(s["unrealized_pl"], sign=True),
+                  pct(s["unrealized_pct"]) if s["unrealized_pl"] else None,
+                  border=True, height="stretch", help=ui.gloss("Unrealized P/L") + spark_help,
+                  chart_data=sp_unreal, chart_type="area")
         st.metric(T("Realized P/L"), npr(s["realized_pl"], sign=True), border=True, height="stretch",
-                  help=ui.gloss("Realized P/L"))
+                  help=ui.gloss("Realized P/L") + " " + T("Estimated capital gains tax on these sales: {x} (an estimate, not deducted).").format(
+                      x=npr(s["estimated_cgt"])),
+                  delta=T("Est. tax {x}").format(x=npr(s["estimated_cgt"])) if s["estimated_cgt"] else None,
+                  delta_color="off", delta_arrow="off")
         st.metric(T("Dividends received"), npr(s["dividends_received"]), border=True, height="stretch",
                   help=ui.gloss("Dividends"))
-        st.metric(T("Est. capital gains tax"), npr(s["estimated_cgt"]), border=True, height="stretch",
-                  help=T("On the sales above.") + " " + T(tax.CGT_NOTE))
 
-    _value_over_time()
+    _value_over_time(vh, traded)
 
     priced = valued[valued["market_value"].notna()]
     if priced.empty:
         st.info(T("Charts appear once prices are downloaded."), icon=":material/info:")
     else:
-        left, right = st.columns(2)
+        left = right = st.grid(2, min_column_width=340, gap="medium")
         with left, st.container(border=True, height="stretch"):
-            st.subheader(T("Allocation by stock"), anchor=False)
+            st.markdown("**" + T("Allocation by stock") + "**")
             show_chart(allocation_chart(priced, "symbol"), alt=T("Share of portfolio value by stock"))
         with right, st.container(border=True, height="stretch"):
-            st.subheader(T("Allocation by sector"), anchor=False)
+            st.markdown("**" + T("Allocation by sector") + "**")
             sec = priced.groupby("sector", as_index=False)[["market_value", "weight_pct"]].sum()
             show_chart(allocation_chart(sec, "sector", SECTOR_NAMES), alt=T("Share of portfolio value by sector"))
-        with st.container(border=True):
-            st.subheader(T("Unrealized profit / loss by holding"), anchor=False)
+        ranked = advisor.rankings(valued, 3)
+        pl_col = st.container()
+        best_col = worst_col = st.grid(2, min_column_width=260, gap="medium")
+        with pl_col, st.container(border=True, height="stretch"):
+            st.markdown("**" + T("Unrealized profit / loss by holding") + "**")
             show_chart(pl_chart(priced), alt=T("Unrealized profit or loss in rupees for each holding"))
+        with best_col:
+            _performers(ranked["best_by_return_pct"], T("Best performers"), ":material/north_east:")
+        with worst_col:
+            _performers(ranked["worst_by_return_pct"], T("Weakest performers"), ":material/south_east:")
 
-    assessment = risk.assess(valued, st.session_state.get("hist_stats"))
-    with st.container(border=True):
-        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-            st.subheader(T("Risk check"), icon=":material/shield:", width="content", anchor=False)
-            score = (" · " + ui.num(assessment["score"], "d") + "/" + ui.num(100, "d")
-                     if assessment["score"] is not None else "")
-            st.badge(LEVEL_TEXT.get(assessment["level"], assessment["level"]) + score,
-                     color=LEVEL_BADGE.get(assessment["level"], "gray"))
-        if assessment["flag_details"]:
-            for f in assessment["flag_details"]:
-                st.markdown(f"{SEVERITY_BADGE[f['severity']]} {f['text']}")
-            if ui.ne:
-                st.caption(T("Risk rule messages are shown in English."))
-        else:
-            st.success(T("No rule-based risk flags."), icon=":material/check_circle:")
-        st.caption(T("Fixed rules: {rules}. Load history on **Price history** to add volatility and drawdown checks.").format(
-            rules=", ".join(f"{k.replace('_', ' ')} = {ui.digits(str(v))}" for k, v in risk.THRESHOLDS.items())))
+    _recent_activity()
+    st.caption(T("Fixed rules: {rules}. Load history on **Price history** to add volatility and drawdown checks.").format(
+        rules=", ".join(f"{k.replace('_', ' ')} = {ui.digits(str(v))}" for k, v in risk.THRESHOLDS.items())))
 
 
 # ============================================================ transactions
@@ -635,7 +891,7 @@ def confirm_delete(row: dict) -> None:
 
 def _transactions_table() -> None:
     with st.container(border=True):
-        st.subheader(T("All transactions"), anchor=False)
+        st.header(T("All transactions"), anchor=False)
         if tx.empty:
             st.caption(T("No transactions yet. Add one above, import from MeroShare, or load the sample data."))
             return
@@ -651,6 +907,7 @@ def _transactions_table() -> None:
         start, end = (rng[0], rng[1]) if isinstance(rng, tuple) and len(rng) == 2 else (None, None)
         shown = insights.filter_transactions(tx, query, sides, start, end)
         shown = shown.sort_values(["trade_date", "id"], ascending=False).reset_index(drop=True)
+        shown["notes"] = shown["notes"].fillna("")
         st.caption(T("Showing {a} of {b} · select a row to delete it").format(
             a=ui.num(len(shown), "d"), b=ui.num(len(tx), "d")))
         event = st.dataframe(
@@ -699,13 +956,13 @@ def page_transactions():
     with t_div:
         _dividend_tab()
     with t_io:
-        st.subheader(T("From MeroShare"), icon=":material/account_balance:", anchor=False)
+        st.header(T("From MeroShare"), icon=":material/account_balance:", anchor=False)
         st.caption(T("In MeroShare open **My Transaction History**, pick the full date range and export it as CSV. MeroShare has no prices, so you fill in what you paid or received before saving. Its dates are settlement dates (usually 2 trading days after the trade) - edit them if you know the trade date."))
         ms_file = st.file_uploader(T("MeroShare transaction history (CSV)"), type="csv", key="ms_file")
         if ms_file is not None:
             _meroshare_review(ms_file)
 
-        st.subheader(T("From a CSV file"), icon=":material/table_view:", anchor=False)
+        st.header(T("From a CSV file"), icon=":material/table_view:", anchor=False)
         st.caption(T("Columns: trade_date, symbol, side (BUY/SELL/BONUS/DIVIDEND), units, price, fees, optional amount, sector and notes. DIVIDEND rows use units 0, price 0 and amount = cash credited after tax."))
         for err in st.session_state.pop("import_errors", []):
             st.error(err, icon=":material/error:")
@@ -840,7 +1097,7 @@ def _stock_detail(sym: str) -> None:
     h = d["holding"] or {}
     with st.container(border=True):
         with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-            st.subheader(sym, icon=":material/query_stats:", anchor=False, width="content")
+            st.header(sym, icon=":material/query_stats:", anchor=False, width="content")
             if h.get("sector"):
                 st.badge(SECTOR_NAMES.get(h["sector"], h["sector"]), color="gray")
             st.page_link(PAGE_HIST, label=T("Price history"), icon=":material/candlestick_chart:",
@@ -892,7 +1149,7 @@ def page_holdings():
         return
 
     with st.container(border=True):
-        st.subheader(T("Current holdings"), anchor=False)
+        st.header(T("Current holdings"), anchor=False)
         if valued.empty:
             st.caption(T("You don't hold any shares right now."))
         else:
@@ -914,7 +1171,7 @@ def page_holdings():
     left, right = st.columns(2)
     with left, st.container(border=True, height="stretch"):
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.subheader(T("Realized profit / loss"), width="content", anchor=False)
+            st.header(T("Realized profit / loss"), width="content", anchor=False)
             if not res.realized.empty:
                 st.badge(npr(summary["realized_pl"], sign=True),
                          color="green" if summary["realized_pl"] >= 0 else "red")
@@ -943,7 +1200,7 @@ def page_holdings():
 
     with right, st.container(border=True, height="stretch"):
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.subheader(T("Dividends received"), width="content", anchor=False)
+            st.header(T("Dividends received"), width="content", anchor=False)
             if not res.dividends.empty:
                 st.badge(npr(summary["dividends_received"]), color="green")
         if res.dividends.empty:
@@ -995,7 +1252,7 @@ def page_watchlist():
 
     w = insights.watchlist_view(db.watchlist(), prices)
     with st.container(border=True):
-        st.subheader(T("Watching"), anchor=False)
+        st.header(T("Watching"), anchor=False)
         if w.empty:
             st.caption(T("Nothing on your watchlist yet."))
             return
@@ -1091,11 +1348,11 @@ def page_history():
                                          close=h["close"], name=sym,
                                          increasing_line_color=GAIN, decreasing_line_color=LOSS),
                           row=1, col=1)
-            fig.add_trace(go.Scatter(x=h["date"], y=h["MA20"], name=T("20-day avg"), line=dict(width=2)),
+            fig.add_trace(go.Scatter(x=h["date"], y=h["MA20"], name=T("20-day avg"), line=dict(width=2, color=TK["categorical"][0])),
                           row=1, col=1)
-            fig.add_trace(go.Scatter(x=h["date"], y=h["MA50"], name=T("50-day avg"), line=dict(width=2)),
+            fig.add_trace(go.Scatter(x=h["date"], y=h["MA50"], name=T("50-day avg"), line=dict(width=2, color=TK["categorical"][6])),
                           row=1, col=1)
-            fig.add_trace(go.Bar(x=h["date"], y=h["volume"], name=T("Volume"), marker_color="#94A3B8",
+            fig.add_trace(go.Bar(x=h["date"], y=h["volume"], name=T("Volume"), marker_color=TK["neutral"],
                                  showlegend=False), row=2, col=1)
             mine = tx[(tx["symbol"] == sym) & (tx["side"].isin(["BUY", "SELL"]))] if not tx.empty else tx
             for side, color, symb in (("BUY", GAIN, "triangle-up"), ("SELL", LOSS, "triangle-down")):
@@ -1108,11 +1365,15 @@ def page_history():
                 fig.add_hline(y=pos["avg_cost"], line_dash="dot", line_width=1.5, row=1, col=1,
                               annotation_text=T("Your avg cost {x}").format(x=npr(pos["avg_cost"], 2)),
                               annotation_position="top left")
-            fig.update_layout(height=560, xaxis_rangeslider_visible=False, margin=dict(l=0, r=0, t=8, b=0),
-                              legend=dict(orientation="h", y=1.04, x=0), hovermode="x unified")
+            fig.update_layout(height=580, xaxis_rangeslider_visible=False, margin=dict(l=0, r=0, t=40, b=0),
+                              legend=dict(orientation="h", y=1.04, x=0.35), hovermode="x unified")
+            fig.update_xaxes(rangeselector=design.range_buttons({"1M": T("1 month"), "3M": T("3 months"),
+                                                                 "6M": T("6 months"), "1Y": T("1 year"), "ALL": T("All")}),
+                             row=1, col=1)
             fig.update_yaxes(title_text=T("Rs."), row=1, col=1)
             rs_axis(fig, list(h["low"]) + list(h["high"]), row=1, col=1)
-            show_chart(fig, alt=T("{sym} daily candlestick prices with moving averages and volume").format(sym=sym))
+            show_chart(fig, alt=T("{sym} daily candlestick prices with moving averages and volume").format(sym=sym),
+                       zoom=True)
 
             s = risk.stock_stats(h["close"])
             with st.grid(5, min_column_width=150, gap="small"):
@@ -1125,12 +1386,11 @@ def page_history():
                 st.metric(T("Period low"), npr(s.get("low"), 2), border=True)
 
     with st.container(border=True):
-        st.subheader(T("Whole-portfolio risk from history"), anchor=False)
+        st.header(T("Whole-portfolio risk from history"), anchor=False)
         st.caption(T("Downloads history for every holding, then measures volatility and worst fall using today's weights. Used by the risk check and AI insights."))
         if st.button(T("Download history for all holdings"), icon=":material/cloud_download:", disabled=not held):
             download_history(held)
-        saved = {s: db.history(s) for s in held}
-        closes = {s: h.set_index("date")["close"] for s, h in saved.items() if not h.empty}
+        closes = saved_closes(held)
         stats = risk.portfolio_history_stats(valued, closes)
         if stats:
             st.session_state["hist_stats"] = stats
@@ -1152,6 +1412,7 @@ def page_ai():
         empty_state(T("Add holdings first"), T("Insights need at least one holding."))
         return
     assessment = risk.assess(valued, st.session_state.get("hist_stats"))
+    verified_badge()
     with st.grid(3, min_column_width=180, gap="small"):
         st.metric(T("Rule-based risk level"), LEVEL_TEXT.get(assessment["level"], assessment["level"]), border=True)
         st.metric(T("Risk score"), (ui.num(assessment["score"], "d") + "/" + ui.num(100, "d"))
@@ -1167,7 +1428,7 @@ def page_ai():
                 "5+ years": T("5+ years")}
     levels = {"Low": T("Low"), "Medium": T("Medium"), "High": T("High")}
     with st.container(border=True):
-        st.subheader(T("About you"), icon=":material/person:", anchor=False)
+        st.header(T("About you"), icon=":material/person:", anchor=False)
         st.caption(T("Makes the explanation personal. Nothing here changes the numbers."))
         goal = st.selectbox(T("Main goal"), list(goals), format_func=goals.get)
         with st.container(horizontal=True, gap="medium"):
@@ -1187,14 +1448,870 @@ def page_ai():
     if st.button(T("Generate insights"), type="primary", icon=":material/auto_awesome:"):
         try:
             with st.spinner(T("Asking Claude...")):
-                st.session_state["ai_text"] = ai.generate_insights(payload, key_input or None, model, language)
+                st.session_state["ai_text"] = ai.generate_insights(payload, API_KEY, model, language)
         except ai.AIUnavailable as e:
             st.error(str(e), icon=":material/error:")
     if st.session_state.get("ai_text"):
+        ai_panel(st.session_state["ai_text"], T("Portfolio analysis"), "insights")
+    show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p1")
+
+
+# ============================================================ AI advisor (chat)
+def _ask(q: str) -> None:
+    st.session_state["adv_pending"] = q
+
+
+def page_advisor():
+    page_header(T("AI advisor"), ":material/forum:",
+                T("Ask about your own portfolio. Every figure is calculated in Python; Claude only explains it."))
+    if valued.empty:
+        empty_state(T("Add holdings first"), T("The advisor needs at least one holding."))
+        return
+    di = data_info()
+    if "source" not in di:
+        st.warning(T("No market prices downloaded yet, so the advisor can only discuss cost, realized P/L and dividends."),
+                   icon=":material/cloud_off:")
+    payload = advisor.facts(summary, valued, res.realized, risk.assess(valued, st.session_state.get("hist_stats")),
+                            di, res.dividends)
+    rk = payload["rankings"]
+    with st.container(border=True):
+        st.markdown("**" + T("Verified figures (calculated in Python)") + "**")
+        with st.grid(4, min_column_width=160, gap="small"):
+            st.metric(T("Market value"), npr(summary["market_value"]), border=True)
+            st.metric(T("Total P/L"), npr(summary["total_pl"], sign=True), border=True)
+            for label, key in ((T("Best performer"), "best_by_return_pct"), (T("Worst performer"), "worst_by_return_pct")):
+                top = rk[key][0] if rk[key] else None
+                st.metric(label, top["symbol"] if top else "—", border=True,
+                          delta=pct(top["unrealized_pct"]) if top else None)
+
+    msgs = st.session_state.setdefault("adv_msgs", [])
+    with st.container(horizontal=True, gap="small"):
+        for q in advisor.SUGGESTED:
+            st.button(T(q), on_click=_ask, args=(T(q),), icon=":material/lightbulb:", type="secondary")
+        if msgs:
+            st.button(T("Clear chat"), on_click=msgs.clear, icon=":material/delete_sweep:", type="tertiary")
+    for m in msgs:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+    prompt = st.chat_input(T("Ask about your portfolio...")) or st.session_state.pop("adv_pending", None)
+    if prompt:
+        msgs.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner(T("Asking Claude...")):
+                    text = st.write_stream(advisor.stream_reply(msgs, payload, API_KEY, model))
+                msgs.append({"role": "assistant", "content": text})
+            except ai.AIUnavailable as e:
+                msgs.pop()
+                st.error(str(e), icon=":material/error:")
+    st.caption(T("**From your data** = figures calculated by this app. **Interpretation** = Claude's opinion. Educational analysis, not investment advice."))
+    show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p2")
+
+
+# ============================================================ financial statement analyzer
+@st.cache_data(show_spinner=False, max_entries=5)
+def _load_pdf(data: bytes) -> statements.PdfInfo:
+    return statements.load_pdf(data)
+
+
+@st.cache_data(show_spinner=False, max_entries=5)
+def _subset_pdf(data: bytes, pages: tuple) -> bytes:
+    return statements.subset_pdf(data, list(pages))
+
+
+def _stmt_amount(metric: str, v) -> str:
+    return "—" if v is None or pd.isna(v) else npr(v, 2 if metric in statements.PER_SHARE else 0)
+
+
+def _stmt_chart(fig_df: pd.DataFrame, metrics: list[str], raw: dict, title: str) -> None:
+    d = fig_df[fig_df["metric"].isin(metrics) & fig_df["current"].notna()]
+    if d.empty:
+        return
+    with st.container(border=True):
+        st.markdown(f"**{title}**")
+        bars = [go.Bar(name=raw.get("previous_period_label") or T("Previous"), x=d["label"], y=d["previous"],
+                       customdata=[_stmt_amount(m, v) for m, v in zip(d["metric"], d["previous"])]),
+                go.Bar(name=raw.get("period_label") or T("Current"), x=d["label"], y=d["current"],
+                       customdata=[_stmt_amount(m, v) for m, v in zip(d["metric"], d["current"])])]
+        fig = go.Figure(bars)
+        fig.update_traces(hovertemplate="%{x}: %{customdata}<extra></extra>")
+        fig.update_layout(barmode="group", height=320, margin=dict(l=0, r=8, t=4, b=4), barcornerradius=4,
+                          legend=dict(orientation="h", y=1.1))
+        rs_axis(fig, pd.concat([d["current"], d["previous"]]).tolist() + [0])
+        show_chart(fig, title)
+
+
+def page_statements():
+    page_header(T("Financial statements"), ":material/description:",
+                T("Upload a company's annual or quarterly report (PDF). Claude reads the figures; Python checks each one against its page and calculates the ratios."),
+                show_prices=False)
+    up = st.file_uploader(T("Financial report (PDF)"), type="pdf")
+    if not up:
+        with st.grid(3, min_column_width=220, gap="small"):
+            for icon, head, body in ((":material/upload_file:", T("1. Upload"), T("An annual or quarterly report as a PDF with selectable text.")),
+                                     (":material/auto_awesome:", T("2. Claude extracts"), T("Revenue, profit, EPS, assets, equity and cash flows, each with its page number and a quote.")),
+                                     (":material/verified:", T("3. Python checks"), T("Each number is checked on its page; ratios and growth are calculated in Python."))):
+                with st.container(border=True, height="stretch"):
+                    st.markdown(f"**{icon} {head}**")
+                    st.caption(body)
+        st.info(T("Tip: annual reports are long. Choose only the financial statement pages to keep the cost low."),
+                icon=":material/lightbulb:")
+        return
+    data = up.getvalue()
+    try:
+        info = _load_pdf(data)
+        spec = st.text_input(T("Pages to analyse"), key="stmt_pages_" + info.sha256[:10],
+                             placeholder=T("e.g. 5-20, 31 (blank = all pages, max 100)"))
+        pages = statements.parse_pages(spec, info.n_pages)
+    except statements.StatementError as e:
+        st.error(str(e), icon=":material/error:")
+        return
+    st.caption(T("{n} pages in the file · {k} selected").format(n=ui.num(info.n_pages, "d"), k=ui.num(len(pages), "d")))
+    if not any(info.page_texts[p - 1].strip() for p in pages):
+        st.warning(T("No text layer on these pages (scanned PDF?). Claude can still read them, but figures cannot be checked against the page."),
+                   icon=":material/warning:")
+
+    key = statements.cache_key(info, pages, "extract")
+    raw = db.get_cached(key)
+    if raw is None:
+        if not st.button(T("Extract figures with Claude"), type="primary", icon=":material/auto_awesome:"):
+            return
+        try:
+            with st.spinner(T("Claude is reading the report. This can take a minute...")):
+                raw = statements.extract(_subset_pdf(data, tuple(pages)), API_KEY, model)
+            db.save_cached(key, raw)
+        except ai.AIUnavailable as e:
+            st.error(str(e), icon=":material/error:")
+            return
+    else:
+        st.caption(":material/database: " + T("Saved result for this file and pages loaded. No new API cost."))
+
+    fig_df = statements.build_figures(raw, pages, info.page_texts)
+    rat, gro = statements.ratios(fig_df), statements.growth(fig_df)
+    st.header(f"{raw.get('company') or T('Unknown company')} · {raw.get('period_label') or '—'}", anchor=False)
+    st.caption(T("Report: {t} · compared with: {p} · amounts converted to Rs. from the report's unit ({u})").format(
+        t=raw.get("report_type", "—"), p=raw.get("previous_period_label") or "—", u=raw.get("unit", "—")))
+    if raw.get("notes"):
+        st.info(raw["notes"], icon=":material/info:")
+
+    check_text = {"verified": "✅ " + T("Found on page"), "not found on page": "⚠️ " + T("Not found on that page"),
+                  "no text on page": "⚠️ " + T("Page has no text to check"),
+                  "no page given": "⚠️ " + T("No page given"), "missing": "— " + T("Not in report")}
+    st.markdown("#### :material/description: " + T("Reported figures (from the PDF)"))
+    st.caption(T("Copied from the report by Claude. ✅ means Python found the number on the cited page. Check ⚠️ rows in the PDF."))
+    st.dataframe(pd.DataFrame({
+        T("Item"): fig_df["label"],
+        T("Current"): [_stmt_amount(m, v) for m, v in zip(fig_df["metric"], fig_df["current"])],
+        T("Previous"): [_stmt_amount(m, v) for m, v in zip(fig_df["metric"], fig_df["previous"])],
+        T("Page"): [ui.num(int(p), "d") if pd.notna(p) else "—" for p in fig_df["page"]],
+        T("Check"): fig_df["check"].map(check_text), T("Printed line"): fig_df["quote"]}),
+        hide_index=True, width="stretch")
+
+    st.markdown("#### :material/calculate: " + T("Calculated by Python"))
+    fmt = lambda v: "—" if v is None or pd.isna(v) else ui.num(v, ".2f")  # noqa: E731
+    c1, c2 = st.columns([3, 2])
+    c1.dataframe(pd.DataFrame({T("Ratio"): rat["ratio"], T("Formula"): rat["formula"],
+                               T("Current"): rat["current"].map(fmt), T("Previous"): rat["previous"].map(fmt)}),
+                 hide_index=True, width="stretch")
+    c2.dataframe(pd.DataFrame({T("Item"): gro["label"], T("Growth vs previous"): gro["growth_pct"].map(pct)}),
+                 hide_index=True, width="stretch")
+    if gro.empty:
+        c2.caption(T("No previous-period figures in the report, so growth cannot be calculated."))
+    _stmt_chart(fig_df, ["revenue", "net_interest_income", "operating_profit", "net_profit"], raw,
+                T("Income: current vs previous"))
+    _stmt_chart(fig_df, ["total_assets", "total_liabilities", "total_equity"], raw,
+                T("Balance sheet: current vs previous"))
+
+    st.markdown("#### :material/auto_awesome: " + T("AI interpretation"))
+    payload = statements.analysis_payload(raw, fig_df, rat, gro)
+    lang = "Nepali" if ui.ne else "English"
+    skey = statements.cache_key(info, pages, "summary:" + lang)
+    summary_text = db.get_cached(skey)
+    if summary_text is None and st.button(T("Write executive summary"), icon=":material/summarize:"):
+        try:
+            with st.spinner(T("Asking Claude...")):
+                summary_text = statements.summarize(payload, API_KEY, model, lang)
+            db.save_cached(skey, summary_text)
+        except ai.AIUnavailable as e:
+            st.error(str(e), icon=":material/error:")
+    if summary_text:
+        ai_panel(summary_text, T("Executive summary"), "statement",
+                 T("Written by Claude from the figures extracted above. Check each figure against its cited page."))
+
+    st.markdown("#### :material/forum: " + T("Ask about this report"))
+    hist_key = "stmt_chat_" + info.sha256[:10]
+    msgs = st.session_state.setdefault(hist_key, [])
+    if msgs:
+        st.button(T("Clear chat"), on_click=msgs.clear, icon=":material/delete_sweep:", type="tertiary",
+                  key="stmt_clear")
+    for m in msgs:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+            if m.get("pages"):
+                st.caption(T("Pages cited: {p}").format(p=", ".join(ui.num(p, "d") for p in m["pages"])))
+    q = st.chat_input(T("e.g. What was the net profit and how did it change?"))
+    if q:
+        msgs.append({"role": "user", "content": q})
+        try:
+            with st.spinner(T("Asking Claude...")):
+                text, cited = statements.ask(_subset_pdf(data, tuple(pages)), msgs, pages, API_KEY, model)
+            msgs.append({"role": "assistant", "content": text, "pages": cited})
+        except ai.AIUnavailable as e:
+            msgs.pop()
+            st.error(str(e), icon=":material/error:")
+        st.rerun()
+    show_payload(payload, T("Exactly what is sent to Claude for the summary (computed numbers only)"), "stmt")
+
+
+# ============================================================ scenario simulator
+def _sc_reset() -> None:
+    st.session_state.pop("sc_explain", None)
+
+
+def page_scenario():
+    page_header(T("Scenario simulator"), ":material/science:",
+                T("Describe a what-if in plain words. Claude turns it into price changes; Python does all the maths."))
+    priced = valued[valued["ltp"].notna()] if not valued.empty else valued
+    if priced.empty:
+        empty_state(T("Add priced holdings first"),
+                    T("The simulator needs at least one holding with a downloaded price."))
+        return
+    syms, secs = sorted(priced["symbol"]), sorted(priced["sector"].unique())
+
+    by_sector = priced.groupby("sector")["market_value"].sum().sort_values(ascending=False)
+    top_sector = next((x for x in by_sector.index if x != "Unassigned"), None)
+    top_stock = priced.sort_values("market_value", ascending=False)["symbol"].iloc[0]
+    presets = {"mkt-10": (T("Whole market -10%"), [("all", "", -10.0)]),
+               "mkt-20": (T("Whole market -20%"), [("all", "", -20.0)]),
+               "mkt+10": (T("Whole market +10%"), [("all", "", 10.0)]),
+               "stock-25": (T("{x} -25%").format(x=top_stock), [("symbol", top_stock, -25.0)])}
+    if top_sector:
+        presets["sector-15"] = (T("{x} sector -15%").format(x=T(top_sector)), [("sector", top_sector, -15.0)])
+
+    def _apply_preset() -> None:
+        key = st.session_state.get("sc_preset")
+        if key in presets:
+            st.session_state["sc_rows"] = pd.DataFrame(presets[key][1], columns=["scope", "target", "pct"])
+            st.session_state.pop("sc_editor", None)
+            st.session_state.pop("sc_parse", None)
+            _sc_reset()
+
+    with st.container(border=True):
+        st.pills(T("Quick scenarios"), list(presets), format_func=lambda k: presets[k][0], key="sc_preset",
+                 on_change=_apply_preset, help=T("One click fills the price changes below. No API key needed."))
+        text = st.text_area(T("Or describe your own"), key="sc_text",
+                            placeholder=T("e.g. banks fall 15%, hydropower rises 10%, NABIL drops 25%"))
+        if st.button(T("Convert with Claude"), type="primary", icon=":material/auto_awesome:",
+                     disabled=not text.strip()):
+            try:
+                with st.spinner(T("Asking Claude...")):
+                    out = scenario.parse_scenario(text, syms, secs, API_KEY, model)
+                st.session_state["sc_rows"] = pd.DataFrame(out["shocks"], columns=["scope", "target", "pct"])
+                st.session_state["sc_parse"] = out
+                st.session_state.pop("sc_editor", None)
+                _sc_reset()
+            except ai.AIUnavailable as e:
+                st.error(str(e), icon=":material/error:")
+        out = st.session_state.get("sc_parse")
+        if out and out["unmatched"]:
+            st.warning(T("Not in your priced holdings, so ignored: {x}").format(x=", ".join(out["unmatched"])),
+                       icon=":material/warning:")
+        if out and out["note"]:
+            st.caption(out["note"])
+
+    st.header(T("Price changes"), icon=":material/tune:", anchor=False)
+    st.caption(T("Check or edit these rows before anything is calculated (this works without an API key). "
+                 "If rows overlap, the most specific wins: stock, then sector, then all."))
+    rows = st.session_state.get("sc_rows", pd.DataFrame(columns=["scope", "target", "pct"]))
+    edited = st.data_editor(
+        rows, num_rows="dynamic", key="sc_editor", width="stretch", on_change=_sc_reset,
+        column_config={
+            "scope": st.column_config.SelectboxColumn(T("Applies to"), options=list(scenario.SCOPES), required=True),
+            "target": st.column_config.SelectboxColumn(T("Stock or sector"), options=[""] + syms + secs),
+            "pct": st.column_config.NumberColumn(T("Price change %"), min_value=-100, max_value=500, step=0.5,
+                                                 required=True)})
+    shocks, errors = scenario.validate(edited.to_dict("records"), syms, secs)
+    for e in errors:
+        st.warning(e, icon=":material/warning:")
+    if not shocks:
+        st.info(T("Add at least one price change to see the result."), icon=":material/info:")
+        return
+
+    res = scenario.apply(valued, shocks)
+    s = res.summary
+    if res.excluded:
+        st.caption(T("Left out (no downloaded price): {x}").format(x=", ".join(res.excluded)))
+    with st.grid(3, min_column_width=180, gap="small"):
+        st.metric(T("Value now"), npr(s["value_before"]), border=True)
+        st.metric(T("Value in this scenario"), npr(s["value_after"]), border=True,
+                  delta=npr(s["value_change"], sign=True) + " (" + pct(s["value_change_pct"]) + ")")
+        st.metric(T("Unrealized P/L in this scenario"), npr(s["unrealized_pl_after"], sign=True), border=True,
+                  delta=npr(s["unrealized_pl_after"] - s["unrealized_pl_before"], sign=True))
+
+    t = res.table.sort_values("value_change")
+    with st.container(border=True):
+        st.markdown("**" + T("Change in value by holding") + "**")
+        fig = go.Figure(go.Bar(x=t["value_change"], y=t["symbol"], orientation="h",
+                               marker_color=[GAIN if v >= 0 else LOSS for v in t["value_change"]],
+                               customdata=[npr(v, sign=True) for v in t["value_change"]],
+                               hovertemplate="%{y}: %{customdata}<extra></extra>"))
+        show_chart(hbar_layout(fig, len(t)), T("Change in value by holding"))
+    with st.container(border=True):
+        st.markdown("**" + T("Weight before and after") + "**")
+        w = res.table.sort_values("new_weight_pct")
+        fig = go.Figure([go.Bar(name=T("Now"), x=w["weight_pct"], y=w["symbol"], orientation="h"),
+                         go.Bar(name=T("Scenario"), x=w["new_weight_pct"], y=w["symbol"], orientation="h")])
+        hbar_layout(fig, 2 * len(w)).update_layout(showlegend=True, barmode="group")
+        fig.update_xaxes(showticklabels=True, ticksuffix="%")
+        show_chart(fig, T("Weight before and after"))
+
+    st.dataframe(styled_table(res.table, money={"ltp": 2, "new_ltp": 2, "market_value": 0, "new_value": 0},
+                              signed={"value_change": 0, "unrealized_pl": 0, "new_unrealized_pl": 0},
+                              pcts=["shock_pct"], shares=["weight_pct", "new_weight_pct"], units=["units"],
+                              colored=["value_change", "new_unrealized_pl"]),
+                 hide_index=True, width="stretch",
+                 column_config={"symbol": T("Symbol"), "sector": T("Sector"), "units": T("Units"),
+                                "ltp": T("LTP"), "shock_pct": T("Price change %"), "new_ltp": T("Scenario price"),
+                                "market_value": T("Value now"), "new_value": T("Scenario value"),
+                                "value_change": T("Change"), "unrealized_pl": T("Unrealized P/L"),
+                                "new_unrealized_pl": T("Scenario unrealized P/L"), "weight_pct": T("Weight"),
+                                "new_weight_pct": T("Scenario weight")})
+    rb, ra = res.risk_before, res.risk_after
+    st.markdown(T("**Rule-based risk:** {a} → {b} (score {x} → {y})").format(
+        a=LEVEL_TEXT.get(rb["level"], rb["level"]), b=LEVEL_TEXT.get(ra["level"], ra["level"]),
+        x=ui.num(rb["score"] or 0, "d"), y=ui.num(ra["score"] or 0, "d")))
+
+    payload = scenario.explain_payload(res, shocks, st.session_state.get("sc_text", ""), data_info())
+    if st.button(T("Explain with Claude"), icon=":material/auto_awesome:"):
+        try:
+            with st.spinner(T("Asking Claude...")):
+                st.session_state["sc_explain"] = scenario.explain_scenario(
+                    payload, API_KEY, model, "Nepali" if ui.ne else "English")
+        except ai.AIUnavailable as e:
+            st.error(str(e), icon=":material/error:")
+    if st.session_state.get("sc_explain"):
+        ai_panel(st.session_state["sc_explain"], T("What this scenario means"), "scenario",
+                 T("Hypothetical scenario you chose, not a forecast. Written by Claude from the computed figures above."))
+    show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p3")
+
+
+# ============================================================ risk & rebalancing
+def _rb_save(key: str) -> None:
+    db.set_setting(key, st.session_state[key])
+    st.session_state.pop("rb_explain", None)
+
+
+def page_rebalance():
+    page_header(T("Risk & rebalancing"), ":material/balance:",
+                T("Python scores your risk and builds rule-based hypothetical rebalancing plans; Claude explains them. No trade is ever placed."))
+    priced, excluded = rebalance.priced_holdings(valued)
+    if priced.empty:
+        empty_state(T("Add priced holdings first"),
+                    T("Rebalancing needs at least one holding with a downloaded price."))
+        return
+    if excluded:
+        st.warning(T("Left out (no downloaded price): {x}").format(x=", ".join(excluded)), icon=":material/warning:")
+
+    horizons = {"Under 1 year": T("Under 1 year"), "1-3 years": T("1-3 years"), "3-5 years": T("3-5 years"),
+                "5+ years": T("5+ years")}
+    levels = {"Low": T("Low"), "Medium": T("Medium"), "High": T("High")}
+    for k, d in (("rb_tolerance", "Medium"), ("rb_horizon", "3-5 years")):
+        if k not in st.session_state:
+            st.session_state[k] = db.get_setting(k, d)
+    with st.container(border=True):
+        with st.container(horizontal=True, gap="medium"):
+            tolerance = st.segmented_control(T("Risk tolerance"), list(levels), key="rb_tolerance", required=True,
+                                             format_func=levels.get, on_change=_rb_save, args=("rb_tolerance",))
+            horizon = st.segmented_control(T("Time horizon"), list(horizons), key="rb_horizon", required=True,
+                                           format_func=horizons.get, on_change=_rb_save, args=("rb_horizon",))
+        lim = rebalance.profile_limits(tolerance, horizon)
+        st.caption(T("Your limits: at most {a}% in one stock, {b}% in one sector, at least {n} holdings.").format(
+            a=ui.num(lim["max_stock_pct"], "g"), b=ui.num(lim["max_sector_pct"], "g"), n=ui.num(lim["min_holdings"], "d")))
+
+    assessment = risk.assess(valued, st.session_state.get("hist_stats"))
+    score = rebalance.risk_score(valued, assessment, tolerance, horizon)
+    current = rebalance.allocation_metrics(priced["symbol"], priced["sector"], priced["market_value"])
+    g_col = m_col = st.grid(2, min_column_width=320, gap="medium")   # top-aligned: no re-centring jump
+    with g_col, st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.markdown("**" + T("Risk score for your profile") + "**", width="content",
+                        help=T("Rule-based score plus points for breaking your profile limits. Every point is listed below."))
+            st.badge(LEVEL_TEXT.get(score["level"], score["level"]), color=LEVEL_BADGE.get(score["level"], "gray"))
+        gauge(score["score"], height=180)
+    with m_col, st.grid(2, min_column_width=180, gap="small"):
+        st.metric(T("Rule-based score"), (ui.num(score["base_score"], "d") + "/" + ui.num(100, "d"))
+                  if score["base_score"] is not None else "—", border=True, height="stretch")
+        st.metric(T("Points for your profile"), "+" + ui.num(score["profile_points"], "d"), border=True, height="stretch")
+        st.metric(T("Largest stock"), f"{current.get('largest_position', '—')} "
+                  f"{pct(current.get('largest_position_pct'), sign=False)}", border=True, height="stretch")
+        st.metric(T("Effective no. of holdings"), ui.num(current.get("effective_holdings") or 0, ".2f"), border=True,
+                  height="stretch", help=T("1 ÷ sum of squared weights. Lower means more concentrated."))
+    with st.expander(T("How the risk score is calculated"), icon=":material/calculate:"):
+        comp = pd.DataFrame(score["components"])
+        if not comp.empty:
+            comp["value"] = comp["value"].astype(str)
+            st.dataframe(comp[["rule", "value", "points"]], hide_index=True, width="stretch",
+                         column_config={"rule": T("Rule"), "value": T("Your value"), "points": T("Points")})
+        for f in assessment["flag_details"]:
+            st.markdown(SEVERITY_BADGE[f["severity"]] + " " + f["text"])
+
+    st.header(T("Hypothetical rebalancing"), icon=":material/tune:", anchor=False)
+    names = {"cap": T("Cap to profile limits"), "equal": T("Equal weight"), "sector": T("Sector-balanced"),
+             "custom": T("My own targets")}
+    descr = {"cap": T("Trims stocks and sectors above your limits and spreads the excess over the rest."),
+             "equal": T("Gives every priced holding the same weight."),
+             "sector": T("Gives every sector the same weight, split by current weights inside each sector."),
+             "custom": T("Start from the cap strategy and edit the target % yourself.")}
+    with st.container(border=True):
+        with st.container(horizontal=True, gap="medium"):
+            strat = st.segmented_control(T("Strategy"), list(names), default="cap", required=True,
+                                         format_func=names.get, key="rb_strategy")
+            cash = st.number_input(T("Extra cash to invest (Rs.)"), min_value=0.0, value=0.0, step=1000.0,
+                                   key="rb_cash")
+        st.caption(descr[strat])
+        comparison = rebalance.compare_strategies(valued, lim, cash)
+        if strat == "custom":
+            start = comparison["cap"]["targets"].round(2)
+            edited = st.data_editor(pd.DataFrame({"symbol": start.index, "target_pct": start.values}),
+                                    hide_index=True, disabled=["symbol"], key="rb_custom",
+                                    column_config={"symbol": T("Symbol"),
+                                                   "target_pct": st.column_config.NumberColumn(
+                                                       T("Target %"), min_value=0.0, max_value=100.0, format="%.2f")})
+            targets, errors = rebalance.validate_targets(edited.to_dict("records"), list(priced["symbol"]))
+            for e in errors:
+                st.error(e, icon=":material/error:")
+            if errors:
+                return
+            plan = rebalance.plan_trades(valued, targets, cash)
+            tr = plan.trades
+            comparison["custom"] = {
+                "targets": pd.Series(targets), "notes": [], "plan": plan,
+                "metrics_after": rebalance.allocation_metrics(tr["symbol"], tr["sector"], tr["value_after"]),
+                "breaches_after": rebalance.breaches(tr["symbol"], tr["sector"], tr["weight_after_pct"], lim)}
+        sel = comparison[strat]
+        plan = sel["plan"]
+        for n in sel["notes"] + plan.warnings:
+            st.warning(n, icon=":material/warning:")
+
+    t = plan.trades
+    with st.grid(2, min_column_width=380, gap="medium"):
+        with st.container(border=True, height="stretch"):
+            st.markdown("**" + T("Allocation by stock: now vs after hypothetical trades") + "**")
+            w = t.sort_values("weight_pct")
+            fig = go.Figure([go.Bar(name=T("Now"), x=w["weight_pct"], y=w["symbol"], orientation="h",
+                                    marker_color=TK["neutral"]),
+                             go.Bar(name=T("Target"), x=w["target_pct"], y=w["symbol"], orientation="h",
+                                    marker_color=TK["categorical"][1]),
+                             go.Bar(name=T("After trades"), x=w["weight_after_pct"], y=w["symbol"], orientation="h",
+                                    marker_color=TK["categorical"][0])])
+            fig.add_vline(x=lim["max_stock_pct"], line_dash="dot", annotation_text=T("Your limit"),
+                          annotation_position="bottom right")
+            fig.update_layout(barmode="group", height=max(240, 60 + 60 * len(w)), margin=dict(l=0, r=8, t=24, b=4),
+                              legend=dict(orientation="h", y=1.08), xaxis_ticksuffix="%")
+            show_chart(fig, T("Grouped bars of each stock's weight now, target and after hypothetical trades."))
         with st.container(border=True):
-            st.markdown(st.session_state["ai_text"])
-    with st.expander(T("Exactly what is sent to Claude (computed numbers only)"), icon=":material/data_object:"):
-        st.json(payload)
+            st.markdown("**" + T("Allocation by sector") + "**")
+            sec = t.groupby("sector")[["weight_pct", "weight_after_pct"]].sum().sort_values("weight_pct")
+            fig = go.Figure([go.Bar(name=T("Now"), x=sec["weight_pct"], y=[T(s) for s in sec.index], orientation="h",
+                                    marker_color=TK["neutral"]),
+                             go.Bar(name=T("After trades"), x=sec["weight_after_pct"], y=[T(s) for s in sec.index],
+                                    orientation="h", marker_color=TK["categorical"][0])])
+            fig.add_vline(x=lim["max_sector_pct"], line_dash="dot", annotation_text=T("Your limit"),
+                          annotation_position="bottom right")
+            fig.update_layout(barmode="group", height=max(240, 60 + 60 * len(sec)), margin=dict(l=0, r=8, t=24, b=4),
+                              legend=dict(orientation="h", y=1.08), xaxis_ticksuffix="%")
+            show_chart(fig, T("Grouped bars of each sector's weight now and after hypothetical trades."))
+
+    side = {"BUY": T("Buy"), "SELL": T("Sell"), "—": "—"}
+    st.markdown("**" + T("Hypothetical trades and estimated costs") + "**")
+    st.dataframe(styled_table(t[["symbol", "side", "trade_units", "ltp", "amount", "commission", "sebon_fee",
+                                 "dp_charge", "fees", "weight_pct", "target_pct", "weight_after_pct", "flag"]],
+                              money={"ltp": 2, "amount": 2, "commission": 2, "sebon_fee": 2, "dp_charge": 2,
+                                     "fees": 2},
+                              shares=["weight_pct", "target_pct", "weight_after_pct"], units=["trade_units"],
+                              labels={"side": side}),
+                 hide_index=True, width="stretch",
+                 column_config={"symbol": T("Symbol"), "side": T("Action"), "trade_units": T("Units"),
+                                "ltp": T("LTP"), "amount": T("Amount"), "commission": T("Broker commission"),
+                                "sebon_fee": T("SEBON fee"), "dp_charge": T("DP charge"), "fees": T("Total fees"),
+                                "weight_pct": T("Weight now"), "target_pct": T("Target %"),
+                                "weight_after_pct": T("Weight after"), "flag": T("Check")})
+    sm = plan.summary
+    with st.grid(4, min_column_width=190, gap="small"):
+        st.metric(T("Hypothetical sales"), npr(sm["sell_amount"]), border=True)
+        st.metric(T("Hypothetical buys"), npr(sm["buy_amount"]), border=True)
+        st.metric(T("Estimated fees"), npr(sm["total_fees"], 2), border=True)
+        st.metric(T("Cash left over"), npr(sm["cash_left_over"], 2), border=True)
+    with st.container(border=True):
+        st.markdown("**:material/rule: " + T("Assumptions and limitations") + "**")
+        for line in (T("Hypothetical illustration only. No trade is placed by this app."),
+                     T("Capital gains tax on the hypothetical sales is NOT included. Selling at a profit would also incur tax."),
+                     T("NEPSE normally requires orders of at least {n} units (smaller quantities use the odd-lot facility). Check the current rule with your broker.").format(n=ui.num(rebalance.MIN_LOT_UNITS, "d")),
+                     T(fees.RATES_NOTE),
+                     T("Strategies only reweight stocks you already hold; they are rules, not recommendations.")):
+            st.markdown(f"- {line}")
+
+    profile = {"risk_tolerance": tolerance, "time_horizon": horizon}
+    payload = rebalance.explain_payload(profile, score, assessment, comparison, strat, data_info(), excluded)
+    if st.button(T("Explain with Claude"), type="primary", icon=":material/auto_awesome:", key="rb_explain_btn"):
+        try:
+            with st.spinner(T("Asking Claude...")):
+                st.session_state["rb_explain"] = rebalance.explain(payload, API_KEY, model,
+                                                                   "Nepali" if ui.ne else "English")
+        except ai.AIUnavailable as e:
+            st.error(str(e), icon=":material/error:")
+    if st.session_state.get("rb_explain"):
+        ai_panel(st.session_state["rb_explain"], T("Strategy explanation"), "rebalance")
+    report = rebalance.report_markdown(profile, score, assessment, comparison, strat, data_info(), excluded,
+                                       st.session_state.get("rb_explain"),
+                                       to_npt(datetime.now(timezone.utc).isoformat()))
+    with st.container(border=True, horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        with st.container(gap="small"):
+            st.markdown("**:material/description: " + T("Risk assessment report") + "**")
+            st.caption(T("Profile, score breakdown, strategy comparison, hypothetical trades and fees, limitations{x}.").format(
+                x=T(", and Claude's explanation") if st.session_state.get("rb_explain") else ""))
+        st.download_button(T("Download risk report (.md)"), report.encode("utf-8"),
+                           file_name=f"risk_report_{date.today().isoformat()}.md", mime="text/markdown",
+                           icon=":material/download:", type="primary")
+    show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p4")
+
+
+# ============================================================ news sentiment
+NEWS_COLORS = {"positive": GAIN, "negative": LOSS, "neutral": "#94A3B8"}
+MAX_ANALYZE_PER_CLICK = 20   # caps Claude calls per click (4 batches of 5)
+
+
+def _news_download(sources: list[str]) -> None:
+    msgs = []
+    with st.spinner(T("Downloading news (robots.txt is checked; about 1 second between requests)...")):
+        for s in sources:
+            try:
+                r = news.fetch_source(s, db.has_article)
+                saved = sum(db.add_article(a) for a in r.new)
+            except sqlite3.Error as e:
+                msgs.append((T("{s}: could not save articles ({e}).").format(s=s, e=e), ":material/error:"))
+                continue
+            if r.error:
+                msgs.append((r.error, ":material/error:"))
+            else:
+                msgs.append((T("{s}: {n} new, {d} already saved.").format(s=s, n=ui.num(saved, "d"),
+                                                                          d=ui.num(r.duplicates, "d")),
+                             ":material/check_circle:"))
+            if r.blocked:
+                msgs.append((T("{s}: {n} articles skipped because robots.txt does not allow them.").format(
+                    s=s, n=ui.num(len(r.blocked), "d")), ":material/block:"))
+    st.session_state["news_msgs"] = msgs
+
+
+def _news_manual_form() -> None:
+    with st.expander(T("Add news manually (e.g. a NEPSE notice, or when download fails)"), icon=":material/edit_note:"):
+        st.link_button(T("Open NEPSE notices"), news.NEPSE_NOTICES_URL, icon=":material/open_in_new:")
+        with st.form("news_manual", clear_on_submit=True, border=False):
+            title = st.text_input(T("Headline"))
+            c = st.columns(3)
+            source = c[0].text_input(T("Source"), value="NEPSE notice")
+            url = c[1].text_input(T("Link (optional)"), placeholder="https://")
+            when = c[2].date_input(T("Publication date"), value=date.today(), max_value=date.today())
+            body = st.text_area(T("Article text (English or Nepali)"), height=150)
+            if st.form_submit_button(T("Save article"), icon=":material/save:"):
+                try:
+                    a = news.manual_article(title, source, body, url, when.isoformat())
+                except ValueError as e:
+                    st.error(T(str(e)), icon=":material/error:")
+                    return
+                if db.add_article(a):
+                    st.success(T("Article saved."), icon=":material/check_circle:")
+                else:
+                    st.info(T("This article is already saved."), icon=":material/info:")
+
+
+def page_news():
+    try:
+        _page_news()
+    except sqlite3.Error as e:
+        st.error(T("The news page could not read or save its data ({e}). Try again, or restart the app.").format(e=e),
+                 icon=":material/error:")
+
+
+def _page_news():
+    page_header(T("News sentiment"), ":material/newspaper:",
+                T("Recent NEPSE news from ShareSansar and MeroLagani (or your own). Claude classifies the tone; Python matches it to your holdings."))
+    st.caption(T(news.NOT_A_PREDICTION))
+    with st.container(border=True, horizontal=True, vertical_alignment="bottom", gap="medium"):
+        sources = st.multiselect(T("Sources"), list(news.SOURCES), default=list(news.SOURCES))
+        if st.button(T("Download latest news"), icon=":material/download:", disabled=not sources):
+            _news_download(sources)
+    for msg, icon in st.session_state.get("news_msgs", []):
+        st.caption(f"{msg}")
+    _news_manual_form()
+
+    arts = db.news_articles()
+    if arts.empty:
+        empty_state(T("No news saved yet"), T("Download the latest news or add an article manually."))
+        return
+    language = "Nepali" if ui.ne else "English"
+    ids = list(arts["id"])
+    results = news.cached_results(ids, db.get_cached, language, db.get_cached_many)
+    pending = [i for i in ids if i not in results]
+    if pending:
+        n = min(len(pending), MAX_ANALYZE_PER_CLICK)
+        calls = -(-n // news.BATCH_SIZE)
+        st.info(T("{n} articles are not analysed yet. Analysing {k} now takes {c} Claude calls; saved results are never sent again.").format(
+            n=ui.num(len(pending), "d"), k=ui.num(n, "d"), c=ui.num(calls, "d")), icon=":material/info:")
+        if st.button(T("Analyse with Claude"), type="primary", icon=":material/auto_awesome:"):
+            todo = arts[arts["id"].isin(pending[:n])].to_dict("records")
+            known = set(prices["symbol"]) if not prices.empty else set()
+            known |= set(valued["symbol"]) if not valued.empty else set()
+            try:
+                with st.spinner(T("Asking Claude...")):
+                    stats = news.analyze(todo, db.get_cached, db.save_cached, known, SECTORS, API_KEY, model, language)
+                flash(T("{a} analysed, {e} problems.").format(a=ui.num(stats["analyzed"], "d"),
+                                                                 e=ui.num(len(stats["errors"]), "d")))
+                st.session_state["news_errors"] = stats["errors"]
+            except ai.AIUnavailable as e:
+                st.error(str(e), icon=":material/error:")
+            else:
+                st.rerun()
+    for e in st.session_state.get("news_errors", []):
+        st.caption(":material/warning: " + e)
+
+    frame = news.build_frame(arts, results)
+    holdings = valued[["symbol", "sector"]] if not valued.empty else pd.DataFrame(columns=["symbol", "sector"])
+    matches = news.match_holdings(frame, holdings, dict(zip(arts["id"], arts["body"])))
+
+    dates = frame["date"].dropna()
+    with st.container(border=True, horizontal=True, gap="small"):
+        f_sym = st.multiselect(T("Company"), sorted(set(holdings["symbol"]) | {s for l in frame["symbols"] for s in l}))
+        f_sec = st.multiselect(T("Sector"), sorted({s for l in frame["sectors"] for s in l}), format_func=T)
+        f_sent = st.multiselect(T("Sentiment"), list(news.SENTIMENTS), format_func=lambda s: T(s.capitalize()))
+        f_src = st.multiselect(T("Source"), sorted(frame["source"].unique()))
+        rng = st.date_input(T("Dates"), value=(dates.min(), dates.max()) if not dates.empty else (),
+                            key=f"news_dates_{len(frame)}", width=260)
+    start, end = (rng if isinstance(rng, tuple) and len(rng) == 2 else (None, None))
+    view = news.filter_frame(frame, f_sym, f_sec, f_sent, f_src, start, end, matches)
+    st.caption(T("Showing {n} of {t} articles ({a} analysed).").format(
+        n=ui.num(len(view), "d"), t=ui.num(len(frame), "d"), a=ui.num(int(frame["analyzed"].sum()), "d")))
+
+    analysed = view[view["analyzed"]]
+    counts = analysed["sentiment"].value_counts()
+    n_an = len(analysed)
+    share = lambda k: pct(counts.get(k, 0) / n_an * 100, sign=False) if n_an else None  # noqa: E731
+    with st.grid(4, min_column_width=150, gap="small"):
+        st.metric(T("Articles analysed"), ui.num(n_an, "d") + " / " + ui.num(len(view), "d"), border=True, height="stretch")
+        st.metric(":material/trending_up: " + T("Positive"), ui.num(int(counts.get("positive", 0)), "d"), share("positive"),
+                  delta_color="off", delta_arrow="off", border=True, height="stretch")
+        st.metric(":material/trending_down: " + T("Negative"), ui.num(int(counts.get("negative", 0)), "d"), share("negative"),
+                  delta_color="off", delta_arrow="off", border=True, height="stretch")
+        st.metric(":material/trending_flat: " + T("Neutral"), ui.num(int(counts.get("neutral", 0)), "d"), share("neutral"),
+                  delta_color="off", delta_arrow="off", border=True, height="stretch")
+    daily = news.daily_counts(view)
+    if not daily.empty:
+        with st.grid(2, min_column_width=340, gap="medium"):
+            with st.container(border=True, height="stretch"):
+                st.markdown("**" + T("Sentiment by day") + "**")
+                days = [ui.date(d) for d in daily["date"]]   # categorical axis: one bar per day, no clock times
+                fig = go.Figure([go.Bar(name=T(s.capitalize()), x=days, y=daily[s],
+                                        marker_color=NEWS_COLORS[s]) for s in news.SENTIMENTS])
+                fig.update_layout(barmode="stack", height=280, margin=dict(l=0, r=8, t=8, b=4), bargap=0.45,
+                                  legend=dict(orientation="h", y=1.1, traceorder="normal"))
+                fig.update_xaxes(type="category")
+                show_chart(fig, T("Stacked bars: number of positive, negative and neutral articles per day."))
+            sec = view[view["analyzed"]].explode("sectors").dropna(subset=["sectors"])
+            if not sec.empty:
+                with st.container(border=True):
+                    st.markdown("**" + T("Sentiment by sector") + "**")
+                    c = (sec.groupby(["sectors", "sentiment"]).size().unstack(fill_value=0)
+                         .reindex(columns=list(news.SENTIMENTS), fill_value=0))
+                    fig = go.Figure([go.Bar(name=T(s.capitalize()), y=[T(x) for x in c.index], x=c[s],
+                                            orientation="h", marker_color=NEWS_COLORS[s]) for s in news.SENTIMENTS])
+                    fig.update_layout(barmode="stack", height=max(220, 60 + 34 * len(c)),
+                                      margin=dict(l=0, r=8, t=8, b=4), bargap=0.45,
+                                      legend=dict(orientation="h", y=1.1, traceorder="normal"))
+                    show_chart(fig, T("Stacked bars: article sentiment counts per sector."))
+
+    sent_label = {s: T(s.capitalize()) for s in news.SENTIMENTS}
+    mine = matches[matches["id"].isin(view["id"])].merge(view, on="id")
+    st.header(T("News about your holdings"), icon=":material/account_balance_wallet:", anchor=False)
+    if mine.empty:
+        st.caption(T("No article in this view mentions a stock you hold or its sector."))
+    else:
+        match_text = {"direct": T("Named in article"), "sector": T("Same sector")}
+        cards = mine.sort_values(["match", "published_at"], ascending=[True, False]).drop_duplicates("id").head(6)
+        with st.grid(3, min_column_width=280, gap="small"):
+            for r in cards.itertuples():
+                with st.container(border=True, height="stretch", gap="small"):
+                    with st.container(horizontal=True, gap="small"):
+                        if r.sentiment:
+                            st.badge(sent_label[r.sentiment], color=SENTIMENT_BADGE[r.sentiment])
+                        else:
+                            st.badge(T("Not analysed"), color="gray")
+                        held = sorted(set(mine.loc[mine["id"] == r.id, "symbol"]))
+                        st.badge(", ".join(held) + " · " + match_text[r.match], icon=":material/account_balance_wallet:",
+                                 color="blue")
+                    st.markdown("**" + md_escape(r.title) + "**")
+                    if r.summary:
+                        st.caption(md_escape(r.summary))
+                    when = ui.date(str(r.published_at)[:10]) if r.published_at else "—"
+                    st.caption(f"{md_escape(r.source)} · {when}")
+                    if r.url:
+                        st.link_button(T("Read original"), r.url, icon=":material/open_in_new:", type="tertiary")
+        m = mine.assign(match=mine["match"].map(match_text),
+                        sentiment=mine["sentiment"].map(sent_label).fillna(T("Not analysed")))
+        with st.expander(T("All matches as a table ({n})").format(n=ui.num(len(m), "d")), icon=":material/table_rows:"):
+            st.dataframe(m[["symbol", "match", "date", "source", "title", "sentiment", "summary", "url"]],
+                         hide_index=True, width="stretch",
+                         column_config={"symbol": T("Symbol"), "match": T("Match"), "date": T("Date"),
+                                        "source": T("Source"), "title": T("Headline"), "sentiment": T("Sentiment"),
+                                        "summary": T("Summary"),
+                                        "url": st.column_config.LinkColumn(T("Original"), display_text=T("Open"))})
+
+    st.header(T("All articles"), icon=":material/list:", anchor=False)
+    t = view.assign(sentiment=view["sentiment"].map(sent_label).fillna(T("Not analysed")),
+                    confidence=view["confidence"].map(lambda c: T(c.capitalize()) if c else "—"),
+                    symbols=view["symbols"].map(", ".join), sectors=view["sectors"].map(lambda l: ", ".join(T(x) for x in l)))
+    st.dataframe(t[["published_at", "source", "title", "sentiment", "confidence", "summary", "reason",
+                    "symbols", "sectors", "url"]], hide_index=True, width="stretch",
+                 column_config={"published_at": T("Published"), "source": T("Source"), "title": T("Headline"),
+                                "sentiment": T("Sentiment"), "confidence": T("Confidence"), "summary": T("Summary"),
+                                "reason": T("Why this sentiment"), "symbols": T("Symbols"), "sectors": T("Sectors"),
+                                "url": st.column_config.LinkColumn(T("Original"), display_text=T("Open"))})
+
+    st.header(T("Daily market sentiment summary"), icon=":material/today:", anchor=False)
+    days = sorted(daily["date"], reverse=True) if not daily.empty else []
+    if not days:
+        st.caption(T("Analyse some articles first."))
+        return
+    day = st.selectbox(T("Day"), days, format_func=ui.date)
+    payload = news.daily_payload(day, view, matches, holdings)
+    hit = db.get_cached(news.daily_key(payload, language))
+    if hit:
+        ai_panel(hit["text"], T("Daily market sentiment summary"), "newsday", T("Saved summary - no new Claude call."))
+    elif st.button(T("Summarise this day with Claude"), icon=":material/auto_awesome:"):
+        try:
+            with st.spinner(T("Asking Claude...")):
+                text, _ = news.daily_summary(payload, db.get_cached, db.save_cached, API_KEY, model, language)
+            ai_panel(text, T("Daily market sentiment summary"), "newsday")
+        except (ai.AIUnavailable, news.NewsError) as e:
+            st.error(str(e), icon=":material/error:")
+    show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p5")
+
+
+# ============================================================ reports
+def _csv(df: pd.DataFrame) -> bytes:
+    return df.to_csv(index=False).encode("utf-8-sig")   # BOM so Excel shows Nepali text correctly
+
+
+def page_reports():
+    page_header(T("Reports"), ":material/summarize:",
+                T("Download your portfolio as a report or as spreadsheets. Everything here is computed from your own data - no AI, nothing estimated."))
+    if tx.empty:
+        empty_state(T("Nothing to report yet"), T("Add transactions first."))
+        return
+    assessment = risk.assess(valued, st.session_state.get("hist_stats"))
+    stamp = to_npt(datetime.now(timezone.utc).isoformat())
+    today = date.today().isoformat()
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            with st.container(gap="small"):
+                st.markdown("**:material/description: " + T("Portfolio report") + "**")
+                st.caption(T("Summary, every holding, realized sales and the rule-based risk check, with the price source and date."))
+            st.download_button(T("Download report (.md)"),
+                               reports.portfolio_report(summary, valued, res.realized, assessment, data_info(), stamp).encode("utf-8"),
+                               file_name=f"portfolio_report_{today}.md", mime="text/markdown",
+                               icon=":material/download:", type="primary")
+        verified_badge()
+        with st.grid(4, min_column_width=160, gap="small"):
+            st.metric(T("Portfolio value"), npr(summary["market_value"]), border=True)
+            st.metric(T("Total profit / loss"), npr(summary["total_pl"], sign=True), border=True)
+            st.metric(T("Holdings"), ui.num(summary["holdings_count"], "d"), border=True)
+            st.metric(T("Risk score"), (ui.num(assessment["score"], "d") + "/" + ui.num(100, "d"))
+                      if assessment["score"] is not None else "—", border=True)
+
+    with st.container(border=True):
+        st.markdown("**:material/table_view: " + T("Spreadsheets (CSV)") + "**")
+        st.caption(T("Open in Excel or Google Sheets."))
+        with st.container(horizontal=True, gap="small"):
+            exports = [(T("Holdings"), valued, "holdings"), (T("Realized sales"), res.realized, "realized_sales"),
+                       (T("Dividends"), res.dividends, "dividends"),
+                       (T("Transactions"), tx.drop(columns=["id"], errors="ignore"), "transactions")]
+            for label, df, name in exports:
+                st.download_button(label, _csv(df), file_name=f"{name}_{today}.csv", mime="text/csv",
+                                   icon=":material/download:", disabled=df is None or df.empty, key=f"csv_{name}")
+
+    with st.container(border=True, horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        with st.container(gap="small"):
+            st.markdown("**:material/balance: " + T("Risk assessment report") + "**")
+            st.caption(T("Made on Risk & rebalancing for the profile and strategy you choose there."))
+        st.page_link(PAGE_REB, label=T("Open Risk & rebalancing"), icon=":material/arrow_forward:")
+
+
+# ============================================================ settings
+def _pref(widget_key: str, setting: str, state_key: str | None = None) -> None:
+    """Save a Settings widget to the database (and mirror it into a non-widget session key)."""
+    v = st.session_state[widget_key]
+    db.set_setting(setting, v if isinstance(v, str) else ("1" if v is True else "0" if v is False else str(v)))
+    if state_key:
+        st.session_state[state_key] = v
+
+
+def _set_api_key() -> None:
+    st.session_state["api_key_value"] = st.session_state["set_api_key"]   # session only, never saved
+
+
+def page_settings():
+    page_header(T("Settings"), ":material/settings:",
+                T("Preferences are saved on this computer. The API key is kept only for this browser session."),
+                show_prices=False)
+    left, right = st.columns(2, gap="medium")
+    with left:
+        with st.container(border=True):
+            st.markdown("**:material/translate: " + T("Language") + "**")
+            st.segmented_control("Language / भाषा", list(i18n.LANGS), format_func=i18n.LANGS.get, required=True,
+                                 default=st.session_state["lang"], key="set_lang",
+                                 on_change=_pref, args=("set_lang", "lang", "lang"))
+            st.caption(T("Numbers switch to Nepali digits with Nepali grouping (रु. १२,३४,५६७)."))
+        with st.container(border=True):
+            st.markdown("**:material/key: " + T("Claude API") + "**")
+            st.text_input(T("API key"), type="password", key="set_api_key", value=st.session_state["api_key_value"],
+                          placeholder=T("uses ANTHROPIC_API_KEY if blank"), on_change=_set_api_key)
+            if API_KEY:
+                st.badge(T("API key found: {src}").format(src=KEY_SOURCES[KEY_SOURCE]), icon=":material/check:",
+                         color="green")
+            else:
+                st.badge(T("No API key found. AI features are off; everything else works."),
+                         icon=":material/warning:", color="orange")
+            st.text_input(T("Model"), value=st.session_state["model_value"], key="set_model",
+                          on_change=_pref, args=("set_model", "model", "model_value"))
+            st.caption(T("Claude only receives the computed figures shown at the bottom of each AI page."))
+    with right:
+        with st.container(border=True):
+            st.markdown("**:material/balance: " + T("Default risk profile") + "**")
+            st.caption(T("Used by Risk & rebalancing. You can still change it there."))
+            levels = {"Low": T("Low"), "Medium": T("Medium"), "High": T("High")}
+            horizons = {"Under 1 year": T("Under 1 year"), "1-3 years": T("1-3 years"), "3-5 years": T("3-5 years"),
+                        "5+ years": T("5+ years")}
+            st.segmented_control(T("Risk tolerance"), list(levels), format_func=levels.get, required=True,
+                                 default=db.get_setting("rb_tolerance", "Medium"), key="set_tol",
+                                 on_change=_pref, args=("set_tol", "rb_tolerance", "rb_tolerance"))
+            st.segmented_control(T("Time horizon"), list(horizons), format_func=horizons.get, required=True,
+                                 default=db.get_setting("rb_horizon", "3-5 years"), key="set_hor",
+                                 on_change=_pref, args=("set_hor", "rb_horizon", "rb_horizon"))
+        with st.container(border=True):
+            st.markdown("**:material/monitoring: " + T("Market data") + "**")
+            st.toggle(T("Download prices automatically when the app opens"),
+                      value=db.get_setting("auto_refresh", "1") == "1", key="set_auto",
+                      on_change=_pref, args=("set_auto", "auto_refresh"),
+                      help=T("Only when prices could have changed: during trading hours, or if the saved prices are from before the last close."))
+            price_status()
+        with st.container(border=True):
+            st.markdown("**:material/contrast: " + T("Appearance") + "**")
+            st.caption(T("Light or dark: open the ⋮ menu at the top right → Settings → Theme. By default the app follows your system."))
+    with st.container(border=True):
+        st.markdown("**:material/info: " + T("About this app") + "**")
+        st.caption(T("Prices come only from ShareSansar / MeroLagani downloads and are never estimated. All numbers are computed in Python; Claude only explains them and never recommends buying or selling a specific stock."))
+        st.caption(T("Educational analysis, not investment advice."))
 
 
 # ============================================================ navigation
@@ -1208,6 +2325,26 @@ PAGE_WATCH = st.Page(page_watchlist, title=T("Watchlist"), icon=":material/visib
 PAGE_HIST = st.Page(page_history, title=T("Price history"), icon=":material/candlestick_chart:",
                     url_path="history")
 PAGE_AI = st.Page(page_ai, title=T("AI insights"), icon=":material/auto_awesome:", url_path="insights")
+PAGE_ADV = st.Page(page_advisor, title=T("AI advisor"), icon=":material/forum:", url_path="advisor")
+PAGE_SCEN = st.Page(page_scenario, title=T("Scenario simulator"), icon=":material/science:", url_path="scenario")
+PAGE_REB = st.Page(page_rebalance, title=T("Risk & rebalancing"), icon=":material/balance:", url_path="rebalance")
+PAGE_NEWS = st.Page(page_news, title=T("News sentiment"), icon=":material/newspaper:", url_path="news")
+PAGE_STMT = st.Page(page_statements, title=T("Financial statements"), icon=":material/description:", url_path="statements")
 
-st.navigation({T("Portfolio"): [PAGE_DASH, PAGE_HOLD, PAGE_TX],
-               T("Research"): [PAGE_WATCH, PAGE_HIST, PAGE_AI]}).run()
+PAGE_SET = st.Page(page_settings, title=T("Settings"), icon=":material/settings:", url_path="settings")
+PAGE_REP = st.Page(page_reports, title=T("Reports"), icon=":material/summarize:", url_path="reports")
+
+with st.sidebar:   # footer under the market card; page objects exist only from here on
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.caption((":material/check_circle: " + T("AI ready")) if API_KEY else (":material/key_off: " + T("AI off - no API key")),
+                   width="content")
+        st.page_link(PAGE_SET, label=T("Settings"), icon=":material/settings:")
+    st.caption(T("Educational analysis, not investment advice."))
+
+st.navigation({T("Overview"): [PAGE_DASH],
+               T("Portfolio management"): [PAGE_HOLD, PAGE_TX, PAGE_WATCH],
+               T("Market intelligence"): [PAGE_HIST, PAGE_NEWS],
+               T("AI intelligence"): [PAGE_AI, PAGE_ADV],
+               T("Risk management"): [PAGE_REB, PAGE_SCEN],
+               T("Research and reports"): [PAGE_STMT, PAGE_REP],
+               T("Settings"): [PAGE_SET]}, expanded=True).run()

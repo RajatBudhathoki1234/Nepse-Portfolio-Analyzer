@@ -8,57 +8,57 @@ font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;
 headingFont = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@600;700&display=swap"
 codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
 baseFontSize = 15
-headingFontSizes = ["30px", "22px", "18px", "16px", "14px", "12px"]
+headingFontSizes = ["28px", "18px", "16px", "15px", "14px", "12px"]
 headingFontWeights = [700, 600, 600, 600, 500, 500]
-metricValueFontSize = "1.6rem"
+metricValueFontSize = "1.55rem"
 metricValueFontWeight = 600
 linkUnderline = false
 paddingTop = "1rem"
 paddingBottom = "3rem"
 
 [theme.light]
-primaryColor = "#1D4ED8"
+primaryColor = "#2952CC"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F1F5F9"
+secondaryBackgroundColor = "#F4F6FA"
 codeBackgroundColor = "#F1F5F9"
 textColor = "#0F172A"
-linkColor = "#1D4ED8"
-borderColor = "#CBD5E1"
+linkColor = "#2952CC"
+borderColor = "#E2E8F0"
 codeTextColor = "#334155"
 greenColor = "#15803D"
 redColor = "#DC2626"
 yellowColor = "#D97706"
 orangeColor = "#EA580C"
-blueColor = "#1D4ED8"
+blueColor = "#2952CC"
 violetColor = "#7C3AED"
 grayColor = "#64748B"
-chartCategoricalColors = ["#1D4ED8", "#059669", "#7C3AED", "#D97706", "#0284C7", "#DB2777", "#64748B", "#EA580C"]
+chartCategoricalColors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 chartSequentialColors = ["#EFF6FF", "#DBEAFE", "#BFDBFE", "#93C5FD", "#60A5FA", "#3B82F6", "#2563EB", "#1D4ED8", "#1E40AF", "#1E3A8A"]
-dataframeBorderColor = "#E2E8F0"
-dataframeHeaderBackgroundColor = "#F1F5F9"
+dataframeBorderColor = "#E8ECF2"
+dataframeHeaderBackgroundColor = "#F4F6FA"
 dataframeHeaderTextColor = "#0F172A"
 
 [theme.dark]
-primaryColor = "#2563EB"
-backgroundColor = "#0F172A"
-secondaryBackgroundColor = "#1E293B"
-codeBackgroundColor = "#1E293B"
-textColor = "#F1F5F9"
-linkColor = "#60A5FA"
-borderColor = "#334155"
+primaryColor = "#4372EA"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#141C2E"
+codeBackgroundColor = "#141C2E"
+textColor = "#E6EAF2"
+linkColor = "#7AA2FF"
+borderColor = "#243049"
 codeTextColor = "#CBD5E1"
 greenColor = "#34D399"
 redColor = "#F87171"
 yellowColor = "#FBBF24"
 orangeColor = "#FB923C"
-blueColor = "#60A5FA"
+blueColor = "#7AA2FF"
 violetColor = "#A78BFA"
 grayColor = "#94A3B8"
-chartCategoricalColors = ["#60A5FA", "#34D399", "#A78BFA", "#FBBF24", "#38BDF8", "#F472B6", "#94A3B8", "#FB923C"]
+chartCategoricalColors = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"]
 chartSequentialColors = ["#1E3A8A", "#1E40AF", "#1D4ED8", "#2563EB", "#3B82F6", "#60A5FA", "#93C5FD", "#BFDBFE", "#DBEAFE", "#EFF6FF"]
-dataframeBorderColor = "#334155"
-dataframeHeaderBackgroundColor = "#1E293B"
-dataframeHeaderTextColor = "#F8FAFC"
+dataframeBorderColor = "#243049"
+dataframeHeaderBackgroundColor = "#141C2E"
+dataframeHeaderTextColor = "#E6EAF2"
 
 [theme.sidebar]
 paddingTop = "0.5rem"
@@ -71,18 +71,18 @@ codeBackgroundColor = "#E2E8F0"
 textColor = "#0F172A"
 codeTextColor = "#334155"
 borderColor = "#CBD5E1"
-primaryColor = "#1D4ED8"
-linkColor = "#1D4ED8"
+primaryColor = "#2952CC"
+linkColor = "#2952CC"
 
 [theme.dark.sidebar]
-backgroundColor = "#020617"
-secondaryBackgroundColor = "#1E293B"
-codeBackgroundColor = "#1E293B"
-textColor = "#F1F5F9"
+backgroundColor = "#070D18"
+secondaryBackgroundColor = "#141C2E"
+codeBackgroundColor = "#141C2E"
+textColor = "#E6EAF2"
 codeTextColor = "#CBD5E1"
-borderColor = "#334155"
-primaryColor = "#2563EB"
-linkColor = "#60A5FA"
+borderColor = "#243049"
+primaryColor = "#4372EA"
+linkColor = "#7AA2FF"
 
 [server]
 headless = false

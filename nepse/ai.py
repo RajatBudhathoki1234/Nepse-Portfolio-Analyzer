@@ -45,8 +45,91 @@ class AIUnavailable(RuntimeError):
     pass
 
 
+KEY_NAME = "ANTHROPIC_API_KEY"
+
+
+def _clean(key) -> str | None:
+    key = str(key or "").strip().strip('"').strip("'").strip()
+    return key or None
+
+
+def _windows_user_env() -> str | None:
+    """A key saved with `setx` / System Properties only reaches terminals opened afterwards;
+    read it from the registry so an already-open terminal works too."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        for root, path in ((winreg.HKEY_CURRENT_USER, "Environment"),
+                           (winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            try:
+                with winreg.OpenKey(root, path) as k:
+                    return _clean(winreg.QueryValueEx(k, KEY_NAME)[0])
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _streamlit_secret() -> str | None:
+    try:
+        import streamlit as st
+        return _clean(st.secrets.get(KEY_NAME))
+    except Exception:  # noqa: BLE001 - no secrets.toml, or not running under Streamlit
+        return None
+
+
+def find_api_key(explicit: str | None = None) -> tuple[str | None, str | None]:
+    """(key, where it came from). Order: sidebar, environment, Windows user/system
+    environment, Streamlit secrets. The key itself is never logged or displayed."""
+    for source, get in (("sidebar", lambda: _clean(explicit)),
+                        ("environment variable", lambda: _clean(os.environ.get(KEY_NAME))),
+                        ("Windows environment variable", _windows_user_env),
+                        ("Streamlit secrets", _streamlit_secret)):
+        key = get()
+        if key:
+            return key, source
+    return None, None
+
+
 def get_api_key(explicit: str | None = None) -> str | None:
-    return explicit or os.environ.get("ANTHROPIC_API_KEY")
+    return find_api_key(explicit)[0]
+
+
+def make_client(api_key: str | None = None):
+    key = get_api_key(api_key)
+    if not key:
+        raise AIUnavailable("No Claude API key found. Set the ANTHROPIC_API_KEY environment variable, add it to "
+                            ".streamlit/secrets.toml, or paste it on the Settings page.")
+    try:
+        import anthropic
+    except ImportError as e:
+        raise AIUnavailable("The 'anthropic' package is not installed (pip install -r requirements.txt).") from e
+    return anthropic.Anthropic(api_key=key)
+
+
+def call_claude(system: str, user_msg: str, api_key: str | None = None, model: str = DEFAULT_MODEL,
+                max_tokens: int = 1500, client=None, messages: list | None = None, **kw):
+    """One Messages API call with clear errors. `client` lets tests pass a fake."""
+    client = client or make_client(api_key)
+    try:
+        resp = client.messages.create(model=model, max_tokens=max_tokens, system=system,
+                                      messages=messages or [{"role": "user", "content": user_msg}], **kw)
+    except Exception as e:  # noqa: BLE001 - surface any API error to the UI
+        raise AIUnavailable(f"Claude API call failed: {e}") from e
+    if getattr(resp, "stop_reason", None) == "refusal":
+        raise AIUnavailable("Claude declined this request. Try rephrasing it.")
+    return resp
+
+
+def response_text(resp) -> str:
+    return "".join(getattr(b, "text", "") or "" for b in resp.content).strip()
+
+
+def with_disclaimer(text: str) -> str:
+    return text if DISCLAIMER in text else text + f"\n\n*{DISCLAIMER}*"
 
 
 def build_payload(summary: dict, valued, realized, risk: dict, data_info: dict,
@@ -73,23 +156,7 @@ def build_payload(summary: dict, valued, realized, risk: dict, data_info: dict,
 
 def generate_insights(payload: dict, api_key: str | None = None, model: str = DEFAULT_MODEL,
                       language: str = "English") -> str:
-    key = get_api_key(api_key)
-    if not key:
-        raise AIUnavailable("No Claude API key. Set ANTHROPIC_API_KEY or paste a key in the sidebar.")
-    try:
-        import anthropic
-    except ImportError as e:
-        raise AIUnavailable("The 'anthropic' package is not installed (pip install -r requirements.txt).") from e
-
-    client = anthropic.Anthropic(api_key=key)
     user_msg = (f"Write the analysis in {language}. Here is the portfolio data as JSON:\n\n"
                 f"```json\n{json.dumps(payload, indent=2, default=str)}\n```")
-    try:
-        resp = client.messages.create(model=model, max_tokens=1500, system=SYSTEM_PROMPT,
-                                      messages=[{"role": "user", "content": user_msg}])
-    except Exception as e:  # noqa: BLE001 - surface any API error to the UI
-        raise AIUnavailable(f"Claude API call failed: {e}") from e
-    text = "".join(getattr(b, "text", "") for b in resp.content).strip()
-    if DISCLAIMER not in text:
-        text += f"\n\n*{DISCLAIMER}*"
-    return text
+    resp = call_claude(SYSTEM_PROMPT, user_msg, api_key, model, max_tokens=1500)
+    return with_disclaimer(response_text(resp))

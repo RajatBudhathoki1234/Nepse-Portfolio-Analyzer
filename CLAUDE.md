@@ -14,7 +14,14 @@ portfolio at once.
 - `nepse/market.py` - free price sources: ShareSansar (primary), MeroLagani (fallback + history)
 - `nepse/portfolio.py` - FIFO cost basis, realized/unrealized P/L
 - `nepse/risk.py` - rule-based risk flags; thresholds in `THRESHOLDS`
-- `nepse/ai.py` - Claude API call and its system prompt
+- `nepse/ai.py` - Claude API call and its system prompt (`call_claude` is the shared helper)
+- `nepse/advisor.py` - AI advisor chat; facts/rankings in Python, Claude explains (From your data / Interpretation)
+- `nepse/statements.py` - PDF report analyzer; Claude extracts (with page + quote), Python verifies on the page and calculates ratios; results cached in `ai_cache`
+- `nepse/scenario.py` - what-if simulator; Claude parses text into shocks, Python applies them
+- `nepse/rebalance.py` - risk score + hypothetical rebalancing (Python strategies/trades/fees); Claude only explains
+- `nepse/news.py` - news download (robots.txt checked) + Claude tone classification (validated, cached); article text is untrusted
+- `nepse/design.py` - design tokens, shared chart style (`style_chart`), risk gauge, AI-answer splitter; no Streamlit import
+- `nepse/reports.py` - portfolio report (Markdown) from computed figures only
 - `nepse/formatting.py` - Rs. display formatting (Nepali digit grouping)
 - `nepse/fees.py` - broker commission / SEBON / DP fee table (rates must be verified by the user)
 - `nepse/tax.py` - capital gains tax estimate (rates must be verified; never subtracted from P/L)

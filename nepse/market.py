@@ -165,3 +165,54 @@ def fetch_history(symbol: str, days: int = 365) -> pd.DataFrame:
     except Exception as e:  # noqa: BLE001
         raise MarketDataError(f"history download failed for {symbol}: {e}") from e
     return parse_history_json(payload)
+
+
+# ---------------------------------------------------------------- trading session (schedule only)
+# !! VERIFY !! NEPSE's regular session: Sunday-Thursday, 11:00-15:00 Nepal time. This is the fixed
+# weekly schedule, not live data: public holidays and special closures are NOT known to the app.
+TRADING_WEEKDAYS = (6, 0, 1, 2, 3)          # Python weekday(): Sun=6, Mon=0 ... Thu=3
+SESSION_OPEN, SESSION_CLOSE = (11, 0), (15, 0)
+NPT_OFFSET = timedelta(hours=5, minutes=45)
+
+
+def trading_session(now_utc: datetime | None = None) -> dict:
+    """{'open': bool, 'reason': 'session'|'before'|'after'|'weekend', 'npt': datetime} by the weekly schedule."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    npt = now_utc.astimezone(timezone(NPT_OFFSET))
+    if npt.weekday() not in TRADING_WEEKDAYS:
+        return {"open": False, "reason": "weekend", "npt": npt}
+    hm = (npt.hour, npt.minute)
+    if hm < SESSION_OPEN:
+        return {"open": False, "reason": "before", "npt": npt}
+    if hm >= SESSION_CLOSE:
+        return {"open": False, "reason": "after", "npt": npt}
+    return {"open": True, "reason": "session", "npt": npt}
+
+
+SETTLE_AFTER_CLOSE = timedelta(minutes=30)   # sources post final prices a little after 15:00
+
+
+def last_session_close(now_utc: datetime) -> datetime:
+    """UTC time of the most recent scheduled close (15:00 NPT on a trading weekday) at or before now."""
+    npt = now_utc.astimezone(timezone(NPT_OFFSET))
+    day = npt.replace(hour=SESSION_CLOSE[0], minute=SESSION_CLOSE[1], second=0, microsecond=0)
+    if day > npt:
+        day -= timedelta(days=1)
+    while day.weekday() not in TRADING_WEEKDAYS:
+        day -= timedelta(days=1)
+    return day.astimezone(timezone.utc)
+
+
+def should_auto_refresh(fetched_at_utc: datetime | None, now_utc: datetime | None = None,
+                        min_age: timedelta = timedelta(hours=1)) -> bool:
+    """Download prices on app start only when they could have changed: none saved yet, or older than
+    `min_age` AND (market open now, or saved before the last close had settled). Saves a network
+    download on every new session in the evening, at weekends and on repeat visits."""
+    if fetched_at_utc is None:
+        return True
+    now_utc = now_utc or datetime.now(timezone.utc)
+    if now_utc - fetched_at_utc < min_age:
+        return False
+    if trading_session(now_utc)["open"]:
+        return True
+    return fetched_at_utc < last_session_close(now_utc) + SETTLE_AFTER_CLOSE

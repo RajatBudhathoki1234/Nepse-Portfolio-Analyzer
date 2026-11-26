@@ -59,6 +59,22 @@ CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_cache (     -- saved AI results, so the same PDF is not re-processed
+    cache_key   TEXT PRIMARY KEY,          -- e.g. sha256 of the PDF + page selection + kind
+    value       TEXT NOT NULL,             -- JSON
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS news_articles (   -- downloaded or hand-entered news, one row per article
+    id            TEXT PRIMARY KEY,           -- sha256 of the normalised URL (or source+title+date if no URL)
+    source        TEXT NOT NULL,
+    url           TEXT,                       -- original article link (NULL for manual entries without one)
+    title         TEXT NOT NULL,
+    published_at  TEXT,                       -- date/time the SOURCE shows; NULL if not shown
+    language      TEXT,                       -- 'en' / 'ne'
+    body          TEXT NOT NULL DEFAULT '',   -- article text (untrusted), truncated
+    fetched_at    TEXT NOT NULL,
+    manual        INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS price_history (
     symbol      TEXT NOT NULL,
     date        TEXT NOT NULL,
@@ -250,6 +266,63 @@ class PortfolioDB:
     def set_setting(self, key: str, value: str) -> None:
         self.conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)"
                           " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(value)))
+        self.conn.commit()
+
+    # ---------- saved AI results ----------
+    def get_cached(self, key: str):
+        import json
+        row = self.conn.execute("SELECT value FROM ai_cache WHERE cache_key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def get_cached_many(self, keys: list[str]) -> dict:
+        """Several saved AI results in one query: {key: value} for the keys that exist."""
+        import json
+        out = {}
+        keys = list(keys)
+        for i in range(0, len(keys), 500):            # stay under SQLite's parameter limit
+            chunk = keys[i:i + 500]
+            rows = self.conn.execute(f"SELECT cache_key, value FROM ai_cache WHERE cache_key IN ({','.join('?' * len(chunk))})",
+                                     chunk).fetchall()
+            out.update({r["cache_key"]: json.loads(r["value"]) for r in rows})
+        return out
+
+    def data_version(self) -> tuple[int, int]:
+        """Changes when any write happens: this connection's own writes (total_changes) or another
+        connection's commits (PRAGMA data_version). Used as a cache key by the UI."""
+        return self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def save_cached(self, key: str, value) -> None:
+        import json
+        self.conn.execute("INSERT INTO ai_cache (cache_key, value, created_at) VALUES (?, ?, ?)"
+                          " ON CONFLICT(cache_key) DO UPDATE SET value = excluded.value,"
+                          " created_at = excluded.created_at", (key, json.dumps(value, default=str), utc_now_iso()))
+        self.conn.commit()
+
+    # ---------- news ----------
+    def add_article(self, article: dict) -> bool:
+        """Insert one article; returns False (and changes nothing) if its id is already stored."""
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO news_articles (id, source, url, title, published_at, language, body,"
+            " fetched_at, manual) VALUES (?,?,?,?,?,?,?,?,?)",
+            (article["id"], article["source"], article.get("url"), article["title"], article.get("published_at"),
+             article.get("language"), article.get("body") or "", article.get("fetched_at") or utc_now_iso(),
+             int(bool(article.get("manual")))))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def has_article(self, article_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM news_articles WHERE id = ?", (article_id,)).fetchone() is not None
+
+    def news_articles(self, since: str | None = None) -> pd.DataFrame:
+        q = "SELECT * FROM news_articles"
+        params: tuple = ()
+        if since:
+            q += " WHERE COALESCE(published_at, fetched_at) >= ?"
+            params = (since,)
+        return pd.read_sql_query(q + " ORDER BY COALESCE(published_at, fetched_at) DESC", self.conn, params=params)
+
+    def delete_article(self, article_id: str) -> None:
+        self.conn.execute("DELETE FROM news_articles WHERE id = ?", (article_id,))
         self.conn.commit()
 
     # ---------- price history ----------
