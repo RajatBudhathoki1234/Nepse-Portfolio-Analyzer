@@ -296,6 +296,32 @@ def test_meroshare_rejects_other_files_and_marks_duplicates():
     assert meroshare.mark_duplicates(rows, existing).tolist() == [True, False, False, False, False]
 
 
+def test_meroshare_rows_to_save_orders_prices_and_fees():
+    from nepse import meroshare
+    rows = meroshare.parse_transaction_history(pd.read_csv(FIX / "meroshare_history.csv")).rows
+    with pytest.raises(ValueError):
+        meroshare.rows_to_save(rows)                  # prices still blank -> refuses to save
+    rows.loc[rows["side"] != "BONUS", "price"] = [500.0, 100.0, 600.0, 100.0]   # NABIL, UPPER, NABIL sell, NICA
+    # same-day buy entered after a sell must still be saved first
+    rows = pd.concat([rows, pd.DataFrame([{"trade_date": rows.loc[3, "trade_date"], "symbol": "NABIL",
+                                           "side": "BUY", "kind": "secondary", "units": 5.0,
+                                           "price": 590.0, "fees": 40.0, "notes": ""}])],
+                     ignore_index=True)
+    out = meroshare.rows_to_save(rows, auto_fees=True)
+    sell_day = out[out["trade_date"] == "2025-10-16"]
+    assert list(sell_day["side"]) == ["BUY", "SELL"]
+    fees_by = {(r.symbol, r.side, r.units): r.fees for r in out.itertuples()}
+    assert fees_by[("NABIL", "BUY", 100)] == pytest.approx(212.50)   # 50,000: 180 + 7.50 + 25
+    assert fees_by[("NABIL", "SELL", 30)] == pytest.approx(92.50)    # 18,000: 64.80 + 2.70 + 25
+    assert fees_by[("NABIL", "BUY", 5)] == 40.0                      # typed fees are kept
+    assert fees_by[("UPPER", "BUY", 10)] == 0.0                      # IPO: no broker fees added
+    assert out.loc[out["side"] == "BONUS", "price"].tolist() == [0.0]
+    res = portfolio.compute_positions(out.assign(id=range(len(out))))
+    assert res.errors == []
+    nabil = res.holdings.set_index("symbol").loc["NABIL"]
+    assert nabil["units"] == pytest.approx(85)        # 100 + 10 bonus + 5 - 30
+
+
 # ------------------------------------------------------------ parsing
 def test_parse_sharesansar_fixture():
     prices, as_of = market.parse_sharesansar((FIX / "sharesansar.html").read_text())

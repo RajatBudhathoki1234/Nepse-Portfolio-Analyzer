@@ -106,6 +106,34 @@ def parse_transaction_history(df: pd.DataFrame) -> ParsedHistory:
     return ParsedHistory(rows.sort_values("trade_date", kind="stable").reset_index(drop=True), skipped)
 
 
+def missing_prices(rows: pd.DataFrame) -> pd.DataFrame:
+    """BUY/SELL rows that still have no price (they cannot be saved)."""
+    return rows[rows["side"].isin(["BUY", "SELL"]) & ~(rows["price"] > 0)]
+
+
+def rows_to_save(rows: pd.DataFrame, auto_fees: bool = True) -> pd.DataFrame:
+    """Reviewed rows -> final transactions, ready for PortfolioDB.add_transaction.
+
+    * Buys and bonuses come before sells on the same day, so FIFO sees the shares first.
+    * BONUS price is 0. With auto_fees, NEPSE (secondary) buys/sells left at 0 fees get
+      nepse.fees.trade_fees; IPO/rights/bonus keep what the user entered.
+    """
+    from nepse import fees as fee_rules
+
+    if not missing_prices(rows).empty:
+        raise ValueError("every BUY and SELL row needs a price before saving")
+    out = rows.assign(_o=rows["side"].map({"BUY": 0, "BONUS": 0, "SELL": 1}))
+    out = out.sort_values(["trade_date", "_o"], kind="stable").drop(columns="_o").copy()
+    out["price"] = [0.0 if s == "BONUS" else float(p) for s, p in zip(out["side"], out["price"])]
+    out["fees"] = out["fees"].fillna(0.0).astype(float)
+    if auto_fees:
+        need = (out["kind"] == "secondary") & (out["fees"] == 0) & (out["price"] > 0)
+        out.loc[need, "fees"] = [fee_rules.trade_fees(u * p).total
+                                 for u, p in zip(out.loc[need, "units"], out.loc[need, "price"])]
+    out["trade_date"] = [str(pd.Timestamp(d).date()) for d in out["trade_date"]]
+    return out.reset_index(drop=True)
+
+
 def mark_duplicates(rows: pd.DataFrame, existing: pd.DataFrame) -> pd.Series:
     """True where a draft row matches a saved transaction (same date, symbol, type, units)."""
     if rows.empty or existing is None or existing.empty:

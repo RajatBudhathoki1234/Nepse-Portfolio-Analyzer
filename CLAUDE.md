@@ -16,6 +16,9 @@ portfolio at once.
 - `nepse/risk.py` - rule-based risk flags; thresholds in `THRESHOLDS`
 - `nepse/ai.py` - Claude API call and its system prompt
 - `nepse/formatting.py` - Rs. display formatting (Nepali digit grouping)
+- `nepse/fees.py` - broker commission / SEBON / DP fee table (rates must be verified by the user)
+- `nepse/tax.py` - capital gains tax estimate (rates must be verified; never subtracted from P/L)
+- `nepse/meroshare.py` - MeroShare transaction-history CSV import (no prices; user fills them)
 - `tests/` - pytest; run `python -m pytest -q` after every change
 
 ## Rules

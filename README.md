@@ -45,6 +45,18 @@ the whole portfolio at once.
   In CSV files, use units 0, price 0 and put the cash in the `amount` column.
 - **Realized P/L** = proceeds − FIFO cost of the units sold. **Unrealized P/L** = units held × LTP − remaining cost.
 - **Total P/L** = unrealized + realized + dividends received (dividends from stocks you have sold still count).
+- **Fees (optional):** leave *Total fees* at 0 and the app works out broker commission (by trade-size
+  slab, minimum Rs. 10) + SEBON fee 0.015% + DP charge Rs. 25. The rates live in `nepse/fees.py`;
+  **check them against one of your broker bills**, because SEBON changes them.
+- **Capital gains tax (estimate):** each sale's FIFO lots are split by holding period (more than 365 days =
+  long term) and taxed at the rates in `nepse/tax.py` (7.5% short term, 5% long term for individuals;
+  **verify them**). Losing parts pay nothing. It is shown next to realized P/L and never subtracted from
+  any P/L figure. Your broker deducts the real CGT using MeroShare's WACC cost, so it can differ.
+  Don't include CGT in the fees of a SELL.
+- **MeroShare import:** *Transactions → Import / export*. Upload the CSV from MeroShare's
+  *My Transaction History*; buys (ON-CR), sells (ON-DR), bonus, IPO, FPO, rights and auction credits are
+  recognised, other rows are listed as skipped. MeroShare has no prices, so you type the price for each
+  BUY/SELL before saving (nothing is guessed). Rows you already recorded are unticked.
 - P/L is **before capital gains tax**.
 - **Risk check:** fixed rules in `nepse/risk.py → THRESHOLDS`. A flag is raised for one stock above 25%,
   one sector above 40%, fewer than 5 holdings, a holding down more than 20%, annual volatility above 30%,
@@ -104,6 +116,9 @@ nepse/portfolio.py         FIFO cost basis, realized & unrealized P/L
 nepse/risk.py              Rule-based risk flags and statistics
 nepse/ai.py                Claude prompt and API call
 nepse/formatting.py        Rs. formatting with Nepali digit grouping (12,34,567)
+nepse/fees.py              Trade fee table and calculator (verify the rates)
+nepse/tax.py               Capital gains tax estimate (verify the rates)
+nepse/meroshare.py         MeroShare transaction-history import
 sample_data/               Made-up sample transactions for the demo
 tests/                     pytest suite + HTML fixtures
 CLAUDE.md                  Standing orders for the AI coding agent

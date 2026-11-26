@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from nepse import ai, market, portfolio, risk
+from nepse import ai, fees, market, meroshare, portfolio, risk, tax
 from nepse.db import PortfolioDB
 from nepse.formatting import fmt_units, npr, pct
 
@@ -258,7 +258,8 @@ def page_dashboard():
         st.metric("Unrealized P/L", npr(s["unrealized_pl"], sign=True), pct(s["unrealized_pct"]),
                   border=True, height="stretch", help="Paper profit on shares you still hold.")
         st.metric("Realized P/L", npr(s["realized_pl"], sign=True), border=True, height="stretch",
-                  help="Profit already locked in by selling, before capital gains tax.")
+                  help="Profit already locked in by selling, before capital gains tax. "
+                       f"Estimated CGT on these sales: {npr(s['estimated_cgt'])} (see Holdings & P/L).")
         st.metric("Dividends received", npr(s["dividends_received"]), border=True, height="stretch",
                   help="Cash dividends credited to your bank (after tax), including stocks you have sold.")
         st.metric("Total P/L", npr(s["total_pl"], sign=True), border=True, height="stretch",
@@ -319,12 +320,16 @@ def page_transactions():
             c = st.columns(4)
             price = c[0].number_input("Price per unit (Rs.)", min_value=0.0, step=1.0, value=0.0,
                                       help="Your actual trade price. Ignored for BONUS.")
-            fees = c[1].number_input("Total fees (Rs.)", min_value=0.0, step=1.0, value=0.0,
-                                     help="Broker commission + SEBON fee + DP charge from your bill.")
+            fee_amount = c[1].number_input(
+                "Total fees (Rs.)", min_value=0.0, step=1.0, value=0.0,
+                help="Broker commission + SEBON fee + DP charge from your bill. Leave at 0 to have "
+                     "them worked out. Don't include capital gains tax - the app estimates it separately.")
             sector = c[2].selectbox("Sector", SECTORS,
                                     index=SECTORS.index(sectors.get(symbol, "Unassigned"))
                                     if sectors.get(symbol, "Unassigned") in SECTORS else 0)
             notes = c[3].text_input("Notes", placeholder="optional")
+            auto_fees = st.checkbox("Work out fees when Total fees is 0 (BUY/SELL only)", value=True,
+                                    help=fees.RATES_NOTE)
             submitted = st.form_submit_button("Save transaction", type="primary", icon=":material/save:")
 
         if submitted:
@@ -333,24 +338,48 @@ def page_transactions():
                 problems.append("Enter a symbol.")
             if side in ("BUY", "SELL") and price <= 0:
                 problems.append("Enter the trade price.")
+            fee_msg = ""
+            if auto_fees and side in ("BUY", "SELL") and price > 0 and fee_amount == 0:
+                fb = fees.trade_fees(units * price)
+                fee_amount = fb.total
+                fee_msg = (f" Fees {npr(fb.total, 2)} = commission {npr(fb.commission, 2)} + SEBON "
+                           f"{npr(fb.sebon_fee, 2)} + DP {npr(fb.dp_charge, 2)}.")
             if side == "SELL" and symbol:
                 trial = pd.concat([tx, pd.DataFrame([{"id": 10**9, "trade_date": str(d), "symbol": symbol,
                                                       "side": "SELL", "units": units, "price": price,
-                                                      "fees": fees}])], ignore_index=True)
+                                                      "fees": fee_amount}])], ignore_index=True)
                 if len(portfolio.compute_positions(trial).errors) > len(res.errors):
                     problems.append(f"You don't hold {units:g} units of {symbol} on {d}.")
             if problems:
                 for p in problems:
                     st.error(p, icon=":material/error:")
             else:
-                db.add_transaction(str(d), symbol, side, units, price, fees, notes)
+                db.add_transaction(str(d), symbol, side, units, price, fee_amount, notes)
                 if sector != "Unassigned" or symbol not in sectors:
                     db.set_sector(symbol, sector)
                 if known and symbol not in known:
                     flash(f"{symbol} was not in the latest price list - check the spelling.",
                           ":material/warning:")
-                flash(f"Saved {side} {units:g} {symbol}.")
+                flash(f"Saved {side} {units:g} {symbol}.{fee_msg}")
                 st.rerun()
+
+        with st.expander("Fee calculator", icon=":material/calculate:"):
+            c = st.columns(2)
+            calc_units = c[0].number_input("Units", min_value=1.0, step=1.0, value=100.0, key="calc_units")
+            calc_price = c[1].number_input("Price per unit (Rs.)", min_value=0.0, step=1.0, value=500.0,
+                                           key="calc_price")
+            amount = calc_units * calc_price
+            if amount > 0:
+                fb = fees.trade_fees(amount)
+                st.table(pd.DataFrame({
+                    "Item": ["Trade amount", f"Broker commission ({fb.commission_rate * 100:.2f}%)",
+                             "SEBON fee", "DP charge", "Total fees", "You pay when buying",
+                             "You receive when selling (before CGT)"],
+                    "Rs.": [npr(amount, 2), npr(fb.commission, 2), npr(fb.sebon_fee, 2),
+                            npr(fb.dp_charge, 2), npr(fb.total, 2), npr(amount + fb.total, 2),
+                            npr(amount - fb.total, 2)],
+                }).set_index("Item"))
+            st.caption(fees.RATES_NOTE)
 
     with t_div:
         with st.form("add_dividend", clear_on_submit=True, border=False):
@@ -379,6 +408,16 @@ def page_transactions():
                 st.rerun()
 
     with t_io:
+        st.subheader("From MeroShare", icon=":material/account_balance:")
+        st.caption("In MeroShare open **My Transaction History**, pick the full date range and export "
+                   "it as CSV. MeroShare has no prices, so you fill in what you paid or received before "
+                   "saving. Its dates are settlement dates (usually 2 trading days after the trade) - "
+                   "edit them if you know the trade date.")
+        ms_file = st.file_uploader("MeroShare transaction history (CSV)", type="csv", key="ms_file")
+        if ms_file is not None:
+            _meroshare_review(ms_file)
+
+        st.subheader("From a CSV file", icon=":material/table_view:")
         st.caption("Columns: trade_date, symbol, side (BUY/SELL/BONUS/DIVIDEND), units, price, fees, "
                    "optional amount, sector and notes. DIVIDEND rows use units 0, price 0 and "
                    "amount = cash credited after tax.")
@@ -437,6 +476,60 @@ def page_transactions():
                 db.delete_transaction(int(del_id))
                 flash(f"Deleted {labels[int(del_id)]}.", ":material/delete:")
                 st.rerun()
+
+
+def _meroshare_review(ms_file) -> None:
+    """Show MeroShare rows in an editable table; save only ticked rows that have a price."""
+    try:
+        parsed = meroshare.parse_transaction_history(pd.read_csv(ms_file))
+    except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as e:
+        st.error(str(e), icon=":material/error:")
+        return
+    if parsed.skipped:
+        with st.expander(f"{len(parsed.skipped)} rows not imported", icon=":material/info:"):
+            for s in parsed.skipped:
+                st.caption(s)
+    rows = parsed.rows.copy()
+    if rows.empty:
+        st.info("No buys, sells or bonus shares found in this file.", icon=":material/info:")
+        return
+    dup = meroshare.mark_duplicates(rows, tx)
+    rows.insert(0, "include", ~dup)
+    rows["trade_date"] = pd.to_datetime(rows["trade_date"])
+    if dup.any():
+        st.warning(f"{int(dup.sum())} rows match transactions you already saved, so they are unticked.",
+                   icon=":material/warning:")
+    edited = st.data_editor(
+        rows, key=f"ms_editor_{ms_file.file_id}", hide_index=True, num_rows="fixed",
+        disabled=["symbol", "side", "kind", "units"],
+        alt="MeroShare rows to review before importing",
+        column_config={
+            "include": st.column_config.CheckboxColumn("Import"),
+            "trade_date": st.column_config.DateColumn("Date", required=True),
+            "symbol": "Symbol", "side": "Type",
+            "kind": st.column_config.TextColumn("Source", help="secondary = bought/sold on NEPSE"),
+            "units": st.column_config.NumberColumn("Units", format="%g"),
+            "price": st.column_config.NumberColumn(
+                "Price (Rs.)", min_value=0.0, format="%.2f",
+                help="What you paid or received per unit. Required for BUY and SELL; "
+                     "ignored for BONUS. For IPO/rights shares use your allotment price."),
+            "fees": st.column_config.NumberColumn("Fees (Rs.)", min_value=0.0, format="%.2f"),
+            "notes": "Notes",
+        })
+    auto = st.checkbox("Work out fees for NEPSE buys/sells left at 0", value=True, key="ms_auto",
+                       help=fees.RATES_NOTE)
+    todo = edited[edited["include"]]
+    missing = meroshare.missing_prices(todo)
+    if not todo.empty and not missing.empty:
+        st.caption(f":material/edit: Enter a price for {len(missing)} ticked BUY/SELL row(s) to save, "
+                   f"e.g. {missing.iloc[0]['symbol']} on {pd.Timestamp(missing.iloc[0]['trade_date']).date()}.")
+    if st.button(f"Save {len(todo)} ticked rows", type="primary", icon=":material/save:",
+                 disabled=todo.empty or not missing.empty):
+        final = meroshare.rows_to_save(todo, auto_fees=auto)
+        for r in final.itertuples():
+            db.add_transaction(r.trade_date, r.symbol, r.side, float(r.units), r.price, r.fees, r.notes)
+        flash(f"Imported {len(final)} MeroShare rows. Set sectors on the Sectors tab.")
+        st.rerun()
 
 
 def _import_csv(df: pd.DataFrame):
@@ -511,14 +604,19 @@ def page_holdings():
             if not res.realized.empty:
                 st.badge(npr(summary["realized_pl"], sign=True),
                          color="green" if summary["realized_pl"] >= 0 else "red")
+                st.badge(f"Est. CGT {npr(summary['estimated_cgt'])}", icon=":material/account_balance:",
+                         color="gray", help=tax.CGT_NOTE)
         if res.realized.empty:
             st.caption("No sales yet.")
         else:
             st.dataframe(
-                styled_table(res.realized, money={"sell_price": 2, "proceeds": 0, "cost_basis": 0},
+                styled_table(res.realized, money={"sell_price": 2, "proceeds": 0, "cost_basis": 0,
+                                                  "est_cgt": 2},
                              signed={"realized_pl": 0}, pcts=["realized_pct"], units=["units"],
                              colored=["realized_pl", "realized_pct"]),
                 hide_index=True, alt="Closed sales with realized profit or loss",
+                column_order=["date", "symbol", "units", "sell_price", "proceeds", "cost_basis",
+                              "realized_pl", "realized_pct", "est_cgt"],
                 column_config={
                     "date": st.column_config.DateColumn("Date"),
                     "symbol": "Symbol",
@@ -528,8 +626,13 @@ def page_holdings():
                     "cost_basis": "Cost",
                     "realized_pl": "Realized P/L",
                     "realized_pct": "Realized %",
+                    "est_cgt": st.column_config.Column(
+                        "Est. CGT", help=f"{tax.CGT_RATES['short_term'] * 100:g}% on gains from shares "
+                                         f"held {tax.LONG_TERM_AFTER_DAYS} days or less, "
+                                         f"{tax.CGT_RATES['long_term'] * 100:g}% if held longer."),
                 })
-            st.caption("Before capital gains tax. Check the current CGT rates for your holding period.")
+            st.caption(f"Realized P/L is before capital gains tax; after the estimated tax it is "
+                       f"{npr(summary['realized_pl_after_est_cgt'], sign=True)}. {tax.CGT_NOTE}")
 
     with right, st.container(border=True, height="stretch"):
         with st.container(horizontal=True, vertical_alignment="center"):
