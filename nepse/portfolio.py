@@ -3,7 +3,8 @@
 Conventions (documented in README):
   * BUY   cost = units * price + fees
   * BONUS cost = 0 (bonus shares lower your average cost)
-  * SELL  proceeds = units * price - fees; cost removed First-In-First-Out
+  * SELL  proceeds = units * price - fees; cost removed First-In-First-Out. Each sale also
+    gets an estimated capital gains tax (nepse/tax.py); it is reported, never subtracted.
   * DIVIDEND  cash credited to the bank (after tax), stored in `amount`. It does not change
     units or cost basis; it is added to Total P/L.
 """
@@ -13,6 +14,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 import pandas as pd
+
+from nepse import tax
 
 
 @dataclass
@@ -70,23 +73,28 @@ def compute_positions(tx: pd.DataFrame) -> PortfolioResult:
                 errors.append(f"{r.trade_date.date()} SELL {units:g} {sym}: only {held:g} units held "
                               f"- sale ignored. Check for a missing BUY/BONUS entry.")
                 continue
+            proceeds = units * price - fees
             remaining, cost_removed = units, 0.0
+            gain = {"short": 0.0, "long": 0.0}   # split by holding period, for the CGT estimate
             while remaining > EPS:
                 lot = lots[sym][0]
                 take = min(lot.units, remaining)
                 part = lot.cost * take / lot.units
+                term = "long" if tax.is_long_term((r.trade_date - lot.date).days) else "short"
+                gain[term] += proceeds * take / units - part
                 cost_removed += part
                 lot.units -= take
                 lot.cost -= part
                 remaining -= take
                 if lot.units <= EPS:
                     lots[sym].popleft()
-            proceeds = units * price - fees
             realized_rows.append({
                 "date": r.trade_date.date(), "symbol": sym, "units": units, "sell_price": price,
                 "proceeds": proceeds, "cost_basis": cost_removed,
                 "realized_pl": proceeds - cost_removed,
                 "realized_pct": (proceeds - cost_removed) / cost_removed * 100 if cost_removed else None,
+                "gain_short": gain["short"], "gain_long": gain["long"],
+                "est_cgt": tax.estimate_cgt(gain["short"], gain["long"]),
             })
         else:
             errors.append(f"Unknown side '{side}' for {sym} - row ignored.")
@@ -145,6 +153,7 @@ def summarize(valued: pd.DataFrame, realized: pd.DataFrame,
     value = float(priced["market_value"].sum()) if not priced.empty else 0.0
     unreal = value - invested_priced
     real = float(realized["realized_pl"].sum()) if not realized.empty else 0.0
+    cgt = float(realized["est_cgt"].sum()) if not realized.empty and "est_cgt" in realized else 0.0
     # Dividends are cash already received, so they count even for sold or unpriced stocks.
     divs = float(dividends["amount"].sum()) if dividends is not None and not dividends.empty else 0.0
     return {
@@ -156,6 +165,8 @@ def summarize(valued: pd.DataFrame, realized: pd.DataFrame,
         "unrealized_pl": unreal,
         "unrealized_pct": unreal / invested_priced * 100 if invested_priced else 0.0,
         "realized_pl": real,
+        "estimated_cgt": cgt,                       # estimate only; NOT subtracted from any P/L
+        "realized_pl_after_est_cgt": real - cgt,
         "dividends_received": divs,
         "total_pl": unreal + real + divs,
         "day_change": float(priced["day_change"].sum(skipna=True)) if not priced.empty else 0.0,
@@ -174,7 +185,8 @@ def _empty_holdings() -> pd.DataFrame:
 
 def _empty_realized() -> pd.DataFrame:
     return pd.DataFrame(columns=["date", "symbol", "units", "sell_price", "proceeds",
-                                 "cost_basis", "realized_pl", "realized_pct"])
+                                 "cost_basis", "realized_pl", "realized_pct",
+                                 "gain_short", "gain_long", "est_cgt"])
 
 
 def _empty_dividends() -> pd.DataFrame:
