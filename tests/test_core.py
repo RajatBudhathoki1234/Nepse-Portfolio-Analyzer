@@ -1176,3 +1176,32 @@ def test_news_matching_filters_daily_counts_and_summary_cache(tmp_path):
     t1, c1 = news.daily_summary(payload, db.get_cached, db.save_cached, client=fake)
     t2, c2 = news.daily_summary(payload, db.get_cached, db.save_cached, client=fake)
     assert t1 == t2 and t1.endswith(f"*{ai.DISCLAIMER}*") and (c1, c2, len(fake.sent)) == (False, True, 1)
+
+
+def test_kpi_figures_hand_checked():
+    """Hand check: buys 100 x 500 + 50 x 200 + fees 100 = Rs. 60,100 money in.
+    NABIL 600 (prev 590), UPPER 180 (prev 182): value 60,000 + 9,000 = 69,000; day change
+    100 x 10 - 50 x 2 = +900 on a previous-close value of 59,000 + 9,100 = 68,100 -> +1.3216%.
+    Total P/L = (69,000 - 60,100) unrealized = 8,900 -> 8,900 / 60,100 = 14.809%."""
+    from nepse import portfolio
+    tx = pd.DataFrame({"id": [1, 2], "trade_date": ["2025-01-10", "2025-02-10"], "symbol": ["NABIL", "UPPER"],
+                       "side": ["BUY", "BUY"], "units": [100.0, 50.0], "price": [500.0, 200.0],
+                       "fees": [100.0, 0.0], "amount": [None, None], "notes": ["", ""]})
+    res = portfolio.compute_positions(tx)
+    prices = pd.DataFrame({"symbol": ["NABIL", "UPPER"], "ltp": [600.0, 180.0], "prev_close": [590.0, 182.0]})
+    valued = portfolio.value_holdings(res.holdings, prices, {}, res.dividends)
+    summary = portfolio.summarize(valued, res.realized, res.dividends)
+    k = portfolio.kpi_figures(summary, valued, tx)
+    assert k["money_in"] == 60_100
+    assert summary["total_pl"] == pytest.approx(8_900)
+    assert k["total_return_pct"] == pytest.approx(8_900 / 60_100 * 100)          # 14.809%
+    assert k["day_change_pct"] == pytest.approx(900 / 68_100 * 100)              # 1.3216%
+    empty = portfolio.kpi_figures({"total_pl": 0}, valued.iloc[0:0], tx.iloc[0:0])
+    assert empty["total_return_pct"] is None and empty["day_change_pct"] is None
+
+
+def test_risk_meter_figure():
+    from nepse import design
+    fig = design.risk_meter(65, "dark")
+    assert len(fig.layout.shapes) == 4 and fig.data[0].x[0] == 65
+    assert len(design.risk_meter(None, "light").data) == 0

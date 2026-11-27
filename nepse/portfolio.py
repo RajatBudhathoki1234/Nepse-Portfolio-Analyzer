@@ -206,3 +206,26 @@ def _empty_lots() -> pd.DataFrame:
 def _empty_dividends() -> pd.DataFrame:
     return pd.DataFrame({"date": pd.Series(dtype=object), "symbol": pd.Series(dtype=str),
                          "amount": pd.Series(dtype=float)})
+
+
+def kpi_figures(summary: dict, valued: pd.DataFrame, tx: pd.DataFrame) -> dict:
+    """Dashboard ratios, computed only from figures the app already has (never estimated).
+
+    money_in          everything ever paid for shares: units x price + fees of every BUY row
+                      (bonus shares cost Rs. 0; dividends are not money in).
+    total_return_pct  total P/L (unrealized + realized + dividends) / money_in x 100, or None.
+    day_change_pct    day change / previous-close value of the holdings that have both an LTP
+                      and a previous close x 100, or None when no previous close is known.
+    """
+    money_in = 0.0
+    if tx is not None and not tx.empty:
+        buys = tx[tx["side"] == "BUY"]
+        money_in = float((buys["units"] * buys["price"] + buys["fees"].fillna(0)).sum())
+    total_return = summary["total_pl"] / money_in * 100 if money_in else None
+    day_pct = None
+    if valued is not None and not valued.empty and "day_change" in valued:
+        known = valued[valued["day_change"].notna() & valued["market_value"].notna()]
+        prev_value = float((known["market_value"] - known["day_change"]).sum())
+        if prev_value:
+            day_pct = float(known["day_change"].sum()) / prev_value * 100
+    return {"money_in": money_in, "total_return_pct": total_return, "day_change_pct": day_pct}

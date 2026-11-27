@@ -1,88 +1,95 @@
-# Light + dark theme (users can switch in Settings). Based on Streamlit's dense-dashboard template.
+# NEPSE Portfolio Insights theme. Light + dark (dark is the intended default look; the viewer's
+# system / menu choice is respected). Surfaces, gain/loss and chart tokens that config cannot
+# express live in nepse/design.py and must stay in sync with the colours below.
 [theme]
 showWidgetBorder = true
 showSidebarBorder = true
-baseRadius = "8px"
+baseRadius = "10px"
 buttonRadius = "8px"
 font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-headingFont = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@600;700&display=swap"
+headingFont = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
 codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
-baseFontSize = 15
-headingFontSizes = ["28px", "18px", "16px", "15px", "14px", "12px"]
-headingFontWeights = [700, 600, 600, 600, 500, 500]
-metricValueFontSize = "1.55rem"
-metricValueFontWeight = 600
+baseFontSize = 14
+headingFontSizes = ["26px", "16px", "15px", "14px", "13px", "12px"]
+headingFontWeights = [650, 600, 600, 600, 500, 500]
+metricValueFontSize = "24px"
+metricValueFontWeight = 650
 linkUnderline = false
-paddingTop = "1rem"
-paddingBottom = "3rem"
+paddingTop = "0.75rem"
+paddingBottom = "2rem"
 
 [theme.light]
-primaryColor = "#2952CC"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F6FA"
+primaryColor = "#0369A1"
+backgroundColor = "#F5F7FA"
+secondaryBackgroundColor = "#F1F5F9"
 codeBackgroundColor = "#F1F5F9"
 textColor = "#0F172A"
-linkColor = "#2952CC"
+linkColor = "#0369A1"
 borderColor = "#E2E8F0"
 codeTextColor = "#334155"
-greenColor = "#15803D"
-redColor = "#DC2626"
-yellowColor = "#D97706"
-orangeColor = "#EA580C"
-blueColor = "#2952CC"
-violetColor = "#7C3AED"
+greenColor = "#047857"
+redColor = "#B91C1C"
+yellowColor = "#B45309"
+orangeColor = "#C2410C"
+blueColor = "#0369A1"
+violetColor = "#6D28D9"
 grayColor = "#64748B"
-chartCategoricalColors = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-chartSequentialColors = ["#EFF6FF", "#DBEAFE", "#BFDBFE", "#93C5FD", "#60A5FA", "#3B82F6", "#2563EB", "#1D4ED8", "#1E40AF", "#1E3A8A"]
-dataframeBorderColor = "#E8ECF2"
-dataframeHeaderBackgroundColor = "#F4F6FA"
-dataframeHeaderTextColor = "#0F172A"
+chartCategoricalColors = ["#0369A1", "#EA7317", "#0F9D7A", "#C99A06", "#DB4F8E", "#4D7C0F", "#6D5BD0", "#DC4C4C"]
+chartSequentialColors = ["#F0F9FF", "#E0F2FE", "#BAE6FD", "#7DD3FC", "#38BDF8", "#0EA5E9", "#0284C7", "#0369A1", "#075985", "#0C4A6E"]
+dataframeBorderColor = "#E2E8F0"
+dataframeHeaderBackgroundColor = "#F1F5F9"
+dataframeHeaderTextColor = "#475569"
 
 [theme.dark]
-primaryColor = "#4372EA"
-backgroundColor = "#0B1220"
-secondaryBackgroundColor = "#141C2E"
-codeBackgroundColor = "#141C2E"
-textColor = "#E6EAF2"
-linkColor = "#7AA2FF"
-borderColor = "#243049"
+primaryColor = "#38BDF8"
+backgroundColor = "#0B1120"
+secondaryBackgroundColor = "#172337"
+codeBackgroundColor = "#111C2E"
+textColor = "#F1F5F9"
+linkColor = "#38BDF8"
+borderColor = "#263449"
 codeTextColor = "#CBD5E1"
 greenColor = "#34D399"
 redColor = "#F87171"
 yellowColor = "#FBBF24"
 orangeColor = "#FB923C"
-blueColor = "#7AA2FF"
+blueColor = "#38BDF8"
 violetColor = "#A78BFA"
 grayColor = "#94A3B8"
-chartCategoricalColors = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"]
-chartSequentialColors = ["#1E3A8A", "#1E40AF", "#1D4ED8", "#2563EB", "#3B82F6", "#60A5FA", "#93C5FD", "#BFDBFE", "#DBEAFE", "#EFF6FF"]
-dataframeBorderColor = "#243049"
-dataframeHeaderBackgroundColor = "#141C2E"
-dataframeHeaderTextColor = "#E6EAF2"
+chartCategoricalColors = ["#38BDF8", "#F59E5B", "#34D3A6", "#E7B93E", "#F07DB3", "#8BCB4B", "#A598F5", "#F87171"]
+chartSequentialColors = ["#0C4A6E", "#075985", "#0369A1", "#0284C7", "#0EA5E9", "#38BDF8", "#7DD3FC", "#BAE6FD", "#E0F2FE", "#F0F9FF"]
+dataframeBorderColor = "#263449"
+dataframeHeaderBackgroundColor = "#111C2E"
+dataframeHeaderTextColor = "#94A3B8"
 
 [theme.sidebar]
 paddingTop = "0.5rem"
-paddingBottom = "1.5rem"
+paddingBottom = "1rem"
+headingFontSizes = ["18px", "15px", "14px", "13px", "12px", "11px"]
 
 [theme.light.sidebar]
-backgroundColor = "#F8FAFC"
-secondaryBackgroundColor = "#EEF2F7"
-codeBackgroundColor = "#E2E8F0"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F5F9"
+codeBackgroundColor = "#F1F5F9"
 textColor = "#0F172A"
 codeTextColor = "#334155"
-borderColor = "#CBD5E1"
-primaryColor = "#2952CC"
-linkColor = "#2952CC"
+borderColor = "#E2E8F0"
+primaryColor = "#0369A1"
+linkColor = "#0369A1"
 
 [theme.dark.sidebar]
-backgroundColor = "#070D18"
-secondaryBackgroundColor = "#141C2E"
-codeBackgroundColor = "#141C2E"
-textColor = "#E6EAF2"
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#172337"
+codeBackgroundColor = "#111C2E"
+textColor = "#E2E8F0"
 codeTextColor = "#CBD5E1"
-borderColor = "#243049"
-primaryColor = "#4372EA"
-linkColor = "#7AA2FF"
+borderColor = "#1E293B"
+primaryColor = "#38BDF8"
+linkColor = "#38BDF8"
+
+[client]
+# Hide Deploy and other developer items; the ⋮ menu (Settings → theme) stays available.
+toolbarMode = "minimal"
 
 [server]
 headless = false

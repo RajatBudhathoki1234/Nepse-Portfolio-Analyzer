@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="176" height="40" viewBox="0 0 176 40" role="img" aria-label="NEPSE Portfolio Insights">
+  <rect x="0" y="2" width="36" height="36" rx="9" fill="#0284C7"/>
+  <line x1="10" y1="9" x2="10" y2="31" stroke="#BAE6FD" stroke-width="2" stroke-linecap="round"/>
+  <rect x="7" y="14" width="6" height="11" rx="1.5" fill="#FFFFFF"/>
+  <line x1="18" y1="7" x2="18" y2="28" stroke="#BAE6FD" stroke-width="2" stroke-linecap="round"/>
+  <rect x="15" y="11" width="6" height="12" rx="1.5" fill="#FFFFFF"/>
+  <line x1="26" y1="12" x2="26" y2="33" stroke="#BAE6FD" stroke-width="2" stroke-linecap="round"/>
+  <rect x="23" y="16" width="6" height="11" rx="1.5" fill="#6EE7B7"/>
+  <text x="44" y="19" font-family="Inter, Segoe UI, sans-serif" font-size="18" font-weight="700" fill="#F1F5F9" letter-spacing="0.5">NEPSE</text>
+  <text x="44" y="35" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#94A3B8">Portfolio Insights</text>
+</svg>

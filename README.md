@@ -15,37 +15,37 @@ the whole portfolio at once.
 | Group | Pages |
 |---|---|
 | **Overview** | Dashboard |
-| **Portfolio management** | Holdings & P/L, Transactions, Watchlist |
-| **Market intelligence** | Price history, News sentiment |
-| **AI intelligence** | AI insights, AI advisor |
+| **Portfolio** | Holdings & P/L, Transactions, Watchlist |
+| **Market research** | Price history, News sentiment |
+| **AI intelligence** | AI insights, AI advisor, Financial statements |
 | **Risk management** | Risk & rebalancing, Scenario simulator |
-| **Research and reports** | Financial statements, Reports |
-| **Settings** | Language, Claude API key (this browser session only) and model, default risk profile, automatic price download, appearance |
+| **Reports and settings** | Reports, Settings (language, Claude API key for this browser session only, model, default risk profile, automatic price download, appearance) |
 
-The sidebar also shows the **NEPSE market status** (open/closed from the regular Sun–Thu 11:00–15:00
-Nepal-time schedule; public holidays are not known to the app), whether prices are up to date, the
-price source, the market date it reports and when prices were downloaded.
+Every page starts with the same **app bar**: page title, **NEPSE market status** (open/closed from the
+regular Sun–Thu 11:00–15:00 Nepal-time schedule; public holidays are not known to the app), whether
+prices are up to date, **Refresh prices**, the glossary, and one line with the price source, the market
+date it reports and when prices were downloaded. The 240 px sidebar holds only the navigation and a small
+market / AI-key status card.
 
 ## Performance
 
-Measured on a demo database (12 trades, 353 prices, 229 days of history, 8 news articles) with
-Streamlit's AppTest, median of three warm reruns per page, same 12 pages before and after:
+Measured with Streamlit's AppTest on a copy of a real database (73 transactions, 8 holdings, 18 news
+articles), median of five warm reruns per page, same 13 pages before and after the Nov 27 redesign:
 
 | | Before | After |
 |---|---|---|
-| SQL statements per rerun (all 12 pages) | 115 | 54 (-53%, identical on every run) |
-| Script time per rerun (all 12 pages) | 1,982 ms | 1,090-1,764 ms across four runs (machine-load noise) |
+| SQL statements per rerun (all 13 pages) | 61 | 54 |
+| Risk & rebalancing script time | 293 ms | 176 ms |
+| Price history SQL statements | 13 | 6 |
+| Script time per rerun (all 13 pages) | 1,528 ms | 1,474 ms (the dashboard now draws more: +21 ms) |
 
-What changed: portfolio state and saved daily closes are cached until the database changes
-(`PortfolioDB.data_version()` + connection identity as the cache key); price-freshness lookups run
-once per rerun; saved news results are read in one query (`get_cached_many`); the "what is sent to
-Claude" payload is built only while its expander is open; the automatic price download on app start
-now runs only when prices could have changed (`market.should_auto_refresh`), so evenings, weekends
-and repeat visits no longer wait for a ShareSansar download.
-
-Browser (headless Chrome): the page is ready in about 0.3-0.6 s on navigation once the app shell is
-loaded. Cumulative layout shift is 0.30-0.47 on every page and noisy between loads; about 0.2 of it is
-Streamlit mounting its sidebar after the first script run, which app code cannot change.
+What changed in the redesign: the three rebalancing strategies are cached on (holdings, limits, cash);
+Price history finds symbols with saved history from the cached closes instead of one query per holding.
+Earlier work (still in place): portfolio state and saved daily closes are cached until the database
+changes (`PortfolioDB.data_version()` + connection identity as the cache key); price-freshness lookups
+run once per rerun; saved news results are read in one query; the "what is sent to Claude" payload is
+built only while its expander is open; the automatic price download on app start runs only when prices
+could have changed. No page calls Claude on navigation, theme change or refresh - only on a button press.
 
 ## Accessibility
 
@@ -55,34 +55,39 @@ Fixed: every page skipped from `h1` to `h3` (now `h1` -> `h2`); low-contrast tex
 payload viewer (now a code block using the theme's code colours). Remaining items are Streamlit
 internals: hidden native date inputs without labels, and controls inside collapsed expanders.
 Charts carry `alt` text; gains and losses always have a +/- sign or arrow, never colour alone.
-Known limitation: in dark mode the primary blue is 4.3:1 both as text on the dark background and
-behind white button text (AA needs 4.5:1 for small text); one colour cannot reach 4.5:1 for both,
-so this is the balanced choice. A full axe-core audit was not run.
+Measured contrast: dark accent #38BDF8 is 8.8:1 on the background and 8.0:1 on cards; secondary text
+#94A3B8 is 6.7:1 on cards; the light accent #0369A1 is 5.9:1 on white. Dark-mode primary buttons use
+dark text on the accent (8.8:1) instead of Streamlit's white text (2.1:1). Keyboard focus has a visible
+2 px accent ring, and animations are switched off for viewers who ask for reduced motion. Segmented
+controls wrap on phones instead of being clipped. A full axe-core audit was not run.
 
 ## Design system
 
-- **Theme** (`.streamlit/config.toml`): light and dark appearances (Settings → Theme), Inter for text,
-  JetBrains Mono for code, a deep-navy dark mode, an accent blue that passes WCAG AA under white
-  button text (6.6:1 light, 5.5:1 dark), and a validated 8-colour categorical chart palette with
-  separate light/dark steps.
-- **`nepse/design.py`** (pure Python, tested): mode-aware gain/loss/status colours, one chart style
-  applied to every Plotly chart (transparent surfaces, recessive grid, compact margins, readable
-  hover), the risk gauge, time-range buttons and the splitter that lays out AI answers.
+- **Theme** (`.streamlit/config.toml`): dark appearance (background #0B1120, sidebar #0F172A, surfaces
+  #111C2E / #172337, borders #263449, accent #38BDF8, gain #34D399, loss #F87171, warning #FBBF24) and
+  a light one (background #F5F7FA, white surfaces, accent #0369A1, gain #047857, loss #B91C1C). Inter
+  for text with tabular figures for numbers; 26 px page titles, 16 px card titles, 24 px KPI values.
+  Switch with the ⋮ menu → System / Light / Dark. The Deploy toolbar is hidden (`toolbarMode = "minimal"`).
+- **`nepse/design.py`** (pure Python, tested): the same tokens for code (gain/loss/status colours, card
+  surfaces, categorical chart palette), one chart style applied to every Plotly chart, the compact risk
+  meter (replaces the large gauge), time-range buttons and the splitter that lays out AI answers.
+- **Components in `app.py`:** `card()` (one bordered surface for every panel), `kpi()` (metric on a card),
+  `card_head()` (card title with actions on the right), `page_header()` (the app bar), `seg()`
+  (segmented control that wraps), `risk_score_block()` (score + level + meter).
 - **Gains and losses are never colour-only:** every value carries a +/− sign or an arrow.
-- **AI content is marked:** Claude's text appears in a panel with a violet rule and an *AI interpretation*
-  badge, split into section cards, with the disclaimer in the footer. Python figures carry a
-  *Computed from your data* badge.
-- Layouts use `st.grid` with minimum column widths, so the same page is two columns on a desktop,
-  one column on a tablet with the sidebar open, and one column on a phone (checked at 1440, 820 and
-  390 px wide, light and dark).
-- Custom CSS is three rules on public hooks only (tabular figures; the AI-panel rule and hero size on
-  keyed containers). Everything else is native Streamlit.
+- **Three kinds of content look different:** Python figures carry a *Computed from your data* badge; AI
+  text sits in a panel with a violet rule and an *AI interpretation* badge; figures read from a PDF are
+  marked ✅ / ⚠️ by the page check.
+- **Responsive:** `st.grid` with minimum column widths and `st.columns` that stack on phones. Checked in
+  headless Chrome at 1920×1080, 1440×900, 1280×800, 768×1024 and 390×844 (no horizontal page overflow).
+- **Custom CSS** is one small block on public `.st-key-*` hooks (card surfaces, app-bar rule, AI-panel
+  rule), plus the main-container side padding, focus ring, reduced motion and dark-mode button text.
 
 ## Features
 
 | Page | What it does |
 |---|---|
-| **Dashboard** | Portfolio value hero with today's change and total P/L; *portfolio intelligence* panel (risk gauge, top rule-based flags, a preview of your last AI insight - no new API call); KPI grid (invested, unrealized, realized, dividends, CGT estimate); portfolio value over time with zoom and 1M–All ranges; allocation by stock and sector; P/L by holding; best and weakest performers; recent transactions; latest saved news with any saved sentiment |
+| **Dashboard** | Row 1: five KPI cards - portfolio value (vs cost), invested, total P/L, total return (total P/L ÷ everything paid for shares bought), today's change; sparklines only from saved daily closes. Row 2: performance chart (value vs cost over time with 1M–All ranges, or P/L by holding when no daily history is saved) beside a compact risk card (score, meter, largest stock, top sector, effective holdings, top rule-based flags). Row 3: allocation donut, sector bars, leaders and laggards. Row 4: key insights (plus a preview of your last AI insight - no new API call), saved news with saved sentiment, recent transactions. At 1440×900 the header, KPIs, chart and risk card fit without scrolling. |
 | **Transactions** | Add BUY / SELL / BONUS trades with fees, record cash dividends, delete, import/export CSV, load sample data, set sectors. Blocks sales of shares you don't hold. |
 | **Holdings & P/L** | Per-holding units, average cost, LTP, value, unrealized P/L, dividends, weight; realized P/L per sale; dividends per stock |
 | **Price History** | Zoomable daily candlestick chart with 1M/3M/6M/1Y/All range buttons with 20/50-day averages, volume, your own buy/sell points, return, volatility and max drawdown; whole-portfolio volatility and drawdown |
@@ -113,7 +118,7 @@ so this is the balanced choice. A full axe-core audit was not run.
   symbols kept only if they are in your holdings or the downloaded price list, sectors from the app's list).
 
 - Every price snapshot is saved with its **source**, the **market date the source reports**, and
-  the **time it was downloaded**. All three appear in the sidebar and at the top of each page.
+  the **time it was downloaded**. All three appear in the app bar at the top of every page.
 - If every source fails, the app shows the **last saved** prices and says the refresh failed.
 - A holding with no downloaded price shows "—" and is **left out of market value**. The app never estimates a price.
 - These are public websites, not an official API. If they change their layout, the refresh shows
@@ -169,7 +174,7 @@ Optional: get a Claude API key from <https://console.anthropic.com> for the AI f
 AI insights, scenario simulator). The rest of the app works without one. Set it **once**; every AI
 feature uses the same key. The app looks in this order:
 
-1. **Sidebar → Claude API** (this browser session only)
+1. **Settings → Claude API** (this browser session only)
 2. **Environment variable** `ANTHROPIC_API_KEY`. To save it permanently on Windows:
    ```powershell
    setx ANTHROPIC_API_KEY "sk-ant-..."
@@ -178,7 +183,7 @@ feature uses the same key. The app looks in this order:
 3. **Streamlit secrets**: copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` (git-ignored),
    or paste it into Streamlit Cloud → Settings → Secrets.
 
-The sidebar says which source was used. The key is never shown, logged or committed.
+Settings says which source was used. The key is never shown, logged or committed.
 
 Start the app:
 
@@ -192,11 +197,11 @@ restart. (Before this fix, a running app could fail with `AttributeError: 'Portf
 attribute ...`.)
 
 Your browser opens at <http://localhost:8501>. Then:
-1. Click **Refresh prices** in the sidebar.
+1. Click **Refresh prices** at the top of the page.
 2. Go to **Transactions** → *Import / export* tab → **Load sample transactions** (made-up trades), or add your own.
 3. Open **Dashboard**, **Price history** (click *Download history*) and **AI insights**.
 
-The app has a light and a dark theme: switch in the ⋮ menu → *Settings*.
+The app has a dark (default look) and a light theme: switch in the ⋮ menu → *System / Light / Dark*.
 
 On macOS or Linux, use `source .venv/bin/activate` and `export ANTHROPIC_API_KEY=...` instead.
 
@@ -206,9 +211,11 @@ On macOS or Linux, use `source .venv/bin/activate` and `export ANTHROPIC_API_KEY
 python -m pytest -q
 ```
 
-The tests cover the FIFO math against a hand-calculated example (realized P/L Rs. 10,252 on
-the NABIL case in `tests/test_core.py`), oversell protection, missing-price handling, parsing
-of both price pages (saved HTML fixtures), the history format, the database and the risk rules.
+129 tests (FIFO and fee/tax maths against hand-calculated examples, oversell protection, missing
+prices, both price parsers, risk rules, AI-output validation, every page rendering, Nepali text).
+Results, manual calculation checks and failure-mode checks: **[VERIFICATION.md](VERIFICATION.md)**.
+How it fits together: **[ARCHITECTURE.md](ARCHITECTURE.md)**. Live demo with an isolated sample
+portfolio (`python scripts/make_demo_db.py`): **[DEMO_GUIDE.md](DEMO_GUIDE.md)**.
 
 ## Project structure
 
@@ -222,7 +229,7 @@ nepse/ai.py                Claude prompt and API call
 nepse/advisor.py           AI advisor chat: Python-computed facts + rankings, streamed Claude replies
 nepse/statements.py        PDF report analyzer: extraction, page checks, ratios (Python), summary and Q&A
 nepse/rebalance.py         Profile limits, risk score, rebalancing strategies, trade quantities + fees, report
-nepse/design.py            Design tokens, chart style, risk gauge, AI-answer layout (no Streamlit import)
+nepse/design.py            Design tokens, chart style, risk meter/gauge, AI-answer layout (no Streamlit import)
 nepse/reports.py           Portfolio report (Markdown) from computed figures
 nepse/news.py              News download (robots.txt-checked), Claude tone classification + validation, holdings match
 nepse/scenario.py          What-if shocks: validation + Python maths; Claude only parses the sentence and explains

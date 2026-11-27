@@ -19,3 +19,6 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Personal exports / reports kept next to the project (never commit real statements)
+Files PDF and CSV/

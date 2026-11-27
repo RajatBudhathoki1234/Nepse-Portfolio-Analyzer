@@ -30,6 +30,7 @@ portfolio at once.
 - `nepse/history.py` - portfolio value over time from saved daily closes (days without a real price are skipped)
 - `nepse/i18n.py` + `nepse/i18n_ne.py` - English/Nepali UI; wrap every visible string in T("...") and add
   its Nepali entry (a test fails otherwise)
+- `scripts/make_demo_db.py` - builds the isolated demo database `data/demo.db` (sample trades + saved market data)
 - `tests/` - pytest; run `python -m pytest -q` after every change
 
 ## Rules

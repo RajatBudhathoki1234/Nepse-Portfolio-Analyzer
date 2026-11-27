@@ -16,20 +16,20 @@ FONT = "Inter, -apple-system, Segoe UI, sans-serif"
 
 MODES = {
     "light": {
-        "text": "#0F172A", "muted": "#64748B", "faint": "#94A3B8", "grid": "#E8ECF2",
-        "border": "#E2E8F0", "surface": "#FFFFFF",
-        "gain": "#15803D", "loss": "#DC2626", "neutral": "#94A3B8", "accent": "#2952CC",
-        "good": "#15803D", "warning": "#B45309", "critical": "#B91C1C",
-        "band_low": "#DCFCE7", "band_mid": "#FEF3C7", "band_high": "#FEE2E2",
-        "categorical": ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
+        "text": "#0F172A", "muted": "#64748B", "faint": "#94A3B8", "grid": "#EEF2F6",
+        "border": "#E2E8F0", "surface": "#FFFFFF", "surface2": "#F8FAFC", "bg": "#F5F7FA",
+        "gain": "#047857", "loss": "#B91C1C", "neutral": "#94A3B8", "accent": "#0369A1", "ai": "#6D28D9",
+        "good": "#047857", "warning": "#B45309", "critical": "#B91C1C",
+        "band_low": "#D1FAE5", "band_mid": "#FEF3C7", "band_high": "#FEE2E2",
+        "categorical": ["#0369A1", "#EA7317", "#0F9D7A", "#C99A06", "#DB4F8E", "#4D7C0F", "#6D5BD0", "#DC4C4C"],
     },
     "dark": {
-        "text": "#E6EAF2", "muted": "#94A3B8", "faint": "#64748B", "grid": "#1E293B",
-        "border": "#243049", "surface": "#0B1220",
-        "gain": "#34D399", "loss": "#F87171", "neutral": "#64748B", "accent": "#5B8DEF",
+        "text": "#F1F5F9", "muted": "#94A3B8", "faint": "#64748B", "grid": "#1A2638",
+        "border": "#263449", "surface": "#111C2E", "surface2": "#172337", "bg": "#0B1120",
+        "gain": "#34D399", "loss": "#F87171", "neutral": "#64748B", "accent": "#38BDF8", "ai": "#A78BFA",
         "good": "#34D399", "warning": "#FBBF24", "critical": "#F87171",
-        "band_low": "#0F3B2E", "band_mid": "#3D3012", "band_high": "#4A1D1F",
-        "categorical": ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
+        "band_low": "#123D33", "band_mid": "#3F3415", "band_high": "#4C2128",
+        "categorical": ["#38BDF8", "#F59E5B", "#34D3A6", "#E7B93E", "#F07DB3", "#8BCB4B", "#A598F5", "#F87171"],
     },
 }
 
@@ -107,6 +107,27 @@ def risk_gauge(score, mode: str | None, title: str = "", height: int = 190) -> g
                    dict(range=[50, 100], color=t["band_high"])])))
     fig.update_layout(height=height, margin=dict(l=34, r=34, t=44 if title else 24, b=0),
                       paper_bgcolor="rgba(0,0,0,0)", font=dict(family=FONT))
+    return fig
+
+
+def risk_meter(score, mode: str | None, height: int = 46) -> go.Figure:
+    """Compact horizontal 0-100 meter: the three fixed bands as a thin bar, a marker at the score.
+    Replaces the large gauge where space matters (dashboard, risk page header)."""
+    t = tokens(mode)
+    fig = go.Figure()
+    for lo, hi, level in RISK_BANDS:
+        fig.add_shape(type="rect", x0=lo, x1=hi, y0=0.35, y1=0.65, line_width=0,
+                      fillcolor=t["band_" + {"Low": "low", "Moderate": "mid", "High": "high"}[level]])
+    if score is not None:
+        c = {"Low": t["good"], "Moderate": t["warning"], "High": t["critical"]}[risk_level(score)]
+        fig.add_shape(type="rect", x0=0, x1=max(min(score, 100), 0.8), y0=0.35, y1=0.65, line_width=0, fillcolor=c)
+        fig.add_trace(go.Scatter(x=[score], y=[0.5], mode="markers", hoverinfo="skip", showlegend=False,
+                                 marker=dict(size=13, color=t["surface"], line=dict(width=3, color=c))))
+    fig.update_xaxes(range=[-2, 102], tickvals=[0, 25, 50, 100], showgrid=False, zeroline=False, fixedrange=True,
+                     tickfont=dict(size=10, color=t["faint"]), ticks="")
+    fig.update_yaxes(range=[0, 1], visible=False, fixedrange=True)
+    fig.update_layout(height=height, margin=dict(l=4, r=4, t=0, b=0), paper_bgcolor="rgba(0,0,0,0)",
+                      plot_bgcolor="rgba(0,0,0,0)", showlegend=False, font=dict(family=FONT))
     return fig
 
 

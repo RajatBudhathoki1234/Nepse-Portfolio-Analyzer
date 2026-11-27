@@ -61,12 +61,14 @@ def test_dashboard_numbers_and_cache_refresh_after_a_write(app):
     at = run("page_dashboard")
     metrics = {m.label: m.value for m in at.metric}
     # cost 100 x 500 + 50 x 200 = Rs. 60,000; unrealized (60,000 + 9,000) - 60,000 = +Rs. 9,000
-    assert metrics["Invested in current holdings"] == "Rs. 60,000"
-    assert metrics["Unrealized P/L"] == "+Rs. 9,000"
+    assert metrics["Invested"] == "Rs. 60,000"
+    assert metrics["Total profit / loss"] == "+Rs. 9,000"          # no sales/dividends: = unrealized
+    assert metrics["Total return"] == "+15.00%"                     # 9,000 / 60,000 money in
+    assert metrics["Today's change"] == "+Rs. 900"                  # 100 x (600-590) + 50 x (180-182)
     db.add_transaction("2025-03-01", "NABIL", "BUY", 10, 550, 0)    # +Rs. 5,500 cost
     at.run()                                                         # cached state must notice the write
     metrics = {m.label: m.value for m in at.metric}
-    assert metrics["Invested in current holdings"] == "Rs. 65,500"
+    assert metrics["Invested"] == "Rs. 65,500"
 
 
 def test_scenario_quick_preset_fills_rows_and_computes(app):
