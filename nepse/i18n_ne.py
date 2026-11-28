@@ -906,3 +906,8 @@ NE.update({
     "Ratios calculated in Python": "Python मा गणना गरिएका अनुपात",
     "Growth compared with the previous period": "अघिल्लो अवधिको तुलनामा वृद्धि",
 })
+
+# ---- Nov 28: glossary pointer in tooltips
+NE.update({
+    "All terms: Glossary, at the top of every page.": "सबै शब्द: हरेक पेजको माथि 'शब्दकोश' मा।",
+})

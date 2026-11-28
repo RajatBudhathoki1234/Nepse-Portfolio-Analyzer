@@ -145,6 +145,11 @@ def kpi(label: str, value, delta=None, *, height="stretch", **kw) -> None:
         st.metric(label, value, delta, **kw)
 
 
+def gloss_help(term: str) -> str:
+    """Tooltip for a jargon term: its glossary meaning plus where the full glossary is."""
+    return ui.gloss(term) + " " + T("All terms: Glossary, at the top of every page.")
+
+
 def kpi_row(name: str):
     """A row of kpi() cards on one responsive CSS grid (.st-key-kpirow_*): as many per row as fit at
     >= design.KPI_MIN_PX each - all in one row on desktop, two per row on phones."""
@@ -1453,9 +1458,9 @@ HOLD_COLUMNS = {
     "symbol": st.column_config.Column(T("Symbol"), pinned=True),
     "market_value": T("Value"), "unrealized_pl": T("Unrealized P/L"), "unrealized_pct": T("Unrealized %"),
     "weight_pct": st.column_config.ProgressColumn(T("Weight"), format="%.1f%%", min_value=0, max_value=100,
-                                                  help=ui.gloss("Weight")),
+                                                  help=gloss_help("Weight")),
     "units": T("Units"), "avg_cost": T("Avg cost"),
-    "ltp": st.column_config.Column(T("LTP"), help=ui.gloss("LTP")),
+    "ltp": st.column_config.Column(T("LTP"), help=gloss_help("LTP")),
     "cost_basis": T("Cost"),
     "dividends": st.column_config.Column(T("Dividends"), help=T("Cash credited after tax")),
     "sector": T("Sector"),
@@ -1528,9 +1533,9 @@ def page_holdings():
         kpi(T("Invested"), npr(summary["invested_cost"]))
         kpi(T("Unrealized P/L"), "—" if unknown else npr(summary["unrealized_pl"], sign=True),
             pct(summary["unrealized_pct"]) if summary["unrealized_pl"] and not unknown else None,
-            help=ui.gloss("Unrealized P/L"))
-        kpi(T("Realized P/L"), npr(summary["realized_pl"], sign=True), help=ui.gloss("Realized P/L"))
-        kpi(T("Dividends received"), npr(summary["dividends_received"]), help=ui.gloss("Dividends"))
+            help=gloss_help("Unrealized P/L"))
+        kpi(T("Realized P/L"), npr(summary["realized_pl"], sign=True), help=gloss_help("Realized P/L"))
+        kpi(T("Dividends received"), npr(summary["dividends_received"]), help=gloss_help("Dividends"))
     with card():
         st.header(T("Current holdings"), anchor=False)
         if valued.empty:
@@ -1624,7 +1629,7 @@ def page_watchlist():
     page_header(T("Watchlist"), ":material/visibility:",
                 T("Stocks you're considering but haven't bought - for example a tip. See how they have moved since you added them."))
     with card():
-        st.markdown("**" + T("Add a stock") + "**")
+        card_head(T("Add a stock"))
         with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
             st.selectbox(T("Symbol"), SYMBOL_OPTIONS, index=None, key=_wk("symbol"), accept_new_options=True,
                          placeholder=T("Search, e.g. NABIL"), width=240)
@@ -1763,9 +1768,9 @@ def page_history():
             with kpi_row("histstock"):
                 kpi(T("Period return"), pct(s.get("return_pct")))
                 kpi(T("Annual volatility"), pct(s.get("annual_volatility_pct"), sign=False),
-                          help=ui.gloss("Volatility"))
+                          help=gloss_help("Volatility"))
                 kpi(T("Max drawdown"), pct(s.get("max_drawdown_pct")),
-                          help=ui.gloss("Max drawdown"))
+                          help=gloss_help("Max drawdown"))
                 kpi(T("Period high"), npr(s.get("high"), 2))
                 kpi(T("Period low"), npr(s.get("low"), 2))
 
@@ -1939,7 +1944,7 @@ def _stmt_chart(fig_df: pd.DataFrame, metrics: list[str], raw: dict, title: str)
     if d.empty:
         return
     with card():
-        st.markdown(f"**{title}**")
+        card_head(title)
         bars = [go.Bar(name=raw.get("previous_period_label") or T("Previous"), x=d["label"], y=d["previous"],
                        customdata=[_stmt_amount(m, v) for m, v in zip(d["metric"], d["previous"])]),
                 go.Bar(name=raw.get("period_label") or T("Current"), x=d["label"], y=d["current"],
@@ -1957,7 +1962,7 @@ def page_statements():
                 T("Upload a company's annual or quarterly report (PDF). Claude reads the figures; Python checks each one against its page and calculates the ratios."),
                 show_prices=False)
     ai_off_notice()
-    up = st.file_uploader(T("Financial report (PDF)"), type="pdf")
+    up = st.file_uploader(T("Financial report (PDF)"), type="pdf", max_upload_size=statements.MAX_BYTES // (1024 * 1024))
     if not up:
         with st.grid(3, min_column_width=220, gap="small"):
             for icon, head, body in ((":material/upload_file:", T("1. Upload"), T("An annual or quarterly report as a PDF with selectable text.")),
@@ -2011,7 +2016,7 @@ def page_statements():
     check_text = {"verified": "✅ " + T("Found on page"), "not found on page": "⚠️ " + T("Not found on that page"),
                   "no text on page": "⚠️ " + T("Page has no text to check"),
                   "no page given": "⚠️ " + T("No page given"), "missing": "— " + T("Not in report")}
-    st.markdown("#### :material/description: " + T("Reported figures (from the PDF)"))
+    st.header(T("Reported figures (from the PDF)"), icon=":material/description:", anchor=False)
     st.caption(T("Copied from the report by Claude. ✅ means Python found the number on the cited page. Check ⚠️ rows in the PDF."))
     st.dataframe(pd.DataFrame({
         T("Item"): fig_df["label"],
@@ -2023,7 +2028,7 @@ def page_statements():
         column_config={T("Current"): num_text_col(T("Current")), T("Previous"): num_text_col(T("Previous")),
                        T("Page"): num_text_col(T("Page"))})
 
-    st.markdown("#### :material/calculate: " + T("Calculated by Python"))
+    st.header(T("Calculated by Python"), icon=":material/calculate:", anchor=False)
     fmt = lambda v: "—" if v is None or pd.isna(v) else ui.num(v, ".2f")  # noqa: E731
     c1, c2 = st.columns([3, 2])
     c1.dataframe(pd.DataFrame({T("Ratio"): rat["ratio"], T("Formula"): rat["formula"],
@@ -2041,7 +2046,7 @@ def page_statements():
     _stmt_chart(fig_df, ["total_assets", "total_liabilities", "total_equity"], raw,
                 T("Balance sheet: current vs previous"))
 
-    st.markdown("#### :material/auto_awesome: " + T("AI interpretation"))
+    st.header(T("AI interpretation"), icon=ICONS["ai"], anchor=False)
     payload = statements.analysis_payload(raw, fig_df, rat, gro)
     lang = "Nepali" if ui.ne else "English"
     skey = statements.cache_key(info, pages, "summary:" + lang)
@@ -2059,7 +2064,7 @@ def page_statements():
         ai_panel(summary_text, T("Executive summary"), "statement",
                  T("Written by Claude from the figures extracted above. Check each figure against its cited page."))
 
-    st.markdown("#### :material/forum: " + T("Ask about this report"))
+    st.header(T("Ask about this report"), icon=":material/forum:", anchor=False)
     hist_key = "stmt_chat_" + info.sha256[:10]
     msgs = st.session_state.setdefault(hist_key, [])
     if msgs:
@@ -2179,14 +2184,14 @@ def page_scenario():
 
     t = res.table.sort_values("value_change")
     with card():
-        st.markdown("**" + T("Change in value by holding") + "**")
+        card_head(T("Change in value by holding"))
         fig = go.Figure(go.Bar(x=t["value_change"], y=t["symbol"], orientation="h",
                                marker_color=[GAIN if v >= 0 else LOSS for v in t["value_change"]],
                                customdata=[npr(v, sign=True) for v in t["value_change"]],
                                hovertemplate="%{y}: %{customdata}<extra></extra>"))
         show_chart(hbar_layout(fig, len(t)), T("Change in value by holding"))
     with card():
-        st.markdown("**" + T("Weight before and after") + "**")
+        card_head(T("Weight before and after"))
         w = res.table.sort_values("new_weight_pct")
         fig = go.Figure([go.Bar(name=T("Now"), x=w["weight_pct"], y=w["symbol"], orientation="h"),
                          go.Bar(name=T("Scenario"), x=w["new_weight_pct"], y=w["symbol"], orientation="h")])
@@ -2337,7 +2342,7 @@ def page_rebalance():
     t = plan.trades
     with st.grid(2, min_column_width=380, gap="medium"):
         with card(height="stretch"):
-            st.markdown("**" + T("Allocation by stock: now vs after hypothetical trades") + "**")
+            card_head(T("Allocation by stock: now vs after hypothetical trades"))
             w = t.sort_values("weight_pct")
             fig = go.Figure([go.Bar(name=T("Now"), x=w["weight_pct"], y=w["symbol"], orientation="h",
                                     marker_color=TK["neutral"]),
@@ -2347,11 +2352,11 @@ def page_rebalance():
                                     marker_color=TK["categorical"][0])])
             fig.add_vline(x=lim["max_stock_pct"], line_dash="dot", annotation_text=T("Your limit"),
                           annotation_position="bottom right")
-            fig.update_layout(barmode="group", height=max(240, 70 + 42 * len(w)), margin=dict(l=0, r=8, t=24, b=4),
-                              legend=dict(orientation="h", y=1.08), xaxis_ticksuffix="%")
+            fig.update_layout(barmode="group", height=max(240, 70 + 42 * len(w)), margin=dict(l=0, r=8, t=36, b=4),
+                              legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis_ticksuffix="%")
             show_chart(fig, T("Grouped bars of each stock's weight now, target and after hypothetical trades."))
         with card(height="stretch"):
-            st.markdown("**" + T("Allocation by sector") + "**")
+            card_head(T("Allocation by sector"))
             sec = t.groupby("sector")[["weight_pct", "weight_after_pct"]].sum().sort_values("weight_pct")
             fig = go.Figure([go.Bar(name=T("Now"), x=sec["weight_pct"], y=[T(s) for s in sec.index], orientation="h",
                                     marker_color=TK["neutral"]),
@@ -2359,25 +2364,25 @@ def page_rebalance():
                                     orientation="h", marker_color=TK["categorical"][0])])
             fig.add_vline(x=lim["max_sector_pct"], line_dash="dot", annotation_text=T("Your limit"),
                           annotation_position="bottom right")
-            fig.update_layout(barmode="group", height=max(240, 70 + 42 * len(sec)), margin=dict(l=0, r=8, t=24, b=4),
-                              legend=dict(orientation="h", y=1.08), xaxis_ticksuffix="%")
+            fig.update_layout(barmode="group", height=max(240, 70 + 42 * len(sec)), margin=dict(l=0, r=8, t=36, b=4),
+                              legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0), xaxis_ticksuffix="%")
             show_chart(fig, T("Grouped bars of each sector's weight now and after hypothetical trades."))
 
     side = {"BUY": T("Buy"), "SELL": T("Sell"), "—": "—"}
-    trades_card = card(key="rb_trades")
-    trades_card.markdown("**" + T("Hypothetical trades and estimated costs") + "**")
-    table(styled_table(t[["symbol", "side", "trade_units", "ltp", "amount", "commission", "sebon_fee",
-                                 "dp_charge", "fees", "weight_pct", "target_pct", "weight_after_pct", "flag"]],
-                              money={"ltp": 2, "amount": 2, "commission": 2, "sebon_fee": 2, "dp_charge": 2,
-                                     "fees": 2},
-                              shares=["weight_pct", "target_pct", "weight_after_pct"], units=["trade_units"],
-                              labels={"side": side}),
-                 hide_index=True, width="stretch",
-                 column_config={"symbol": T("Symbol"), "side": T("Action"), "trade_units": T("Units"),
-                                "ltp": T("LTP"), "amount": T("Amount"), "commission": T("Broker commission"),
-                                "sebon_fee": T("SEBON fee"), "dp_charge": T("DP charge"), "fees": T("Total fees"),
-                                "weight_pct": T("Weight now"), "target_pct": T("Target %"),
-                                "weight_after_pct": T("Weight after"), "flag": T("Check")})
+    with card(key="rb_trades"):
+        card_head(T("Hypothetical trades and estimated costs"))
+        table(styled_table(t[["symbol", "side", "trade_units", "ltp", "amount", "commission", "sebon_fee",
+                                     "dp_charge", "fees", "weight_pct", "target_pct", "weight_after_pct", "flag"]],
+                                  money={"ltp": 2, "amount": 2, "commission": 2, "sebon_fee": 2, "dp_charge": 2,
+                                         "fees": 2},
+                                  shares=["weight_pct", "target_pct", "weight_after_pct"], units=["trade_units"],
+                                  labels={"side": side}),
+                     hide_index=True, width="stretch",
+                     column_config={"symbol": T("Symbol"), "side": T("Action"), "trade_units": T("Units"),
+                                    "ltp": T("LTP"), "amount": T("Amount"), "commission": T("Broker commission"),
+                                    "sebon_fee": T("SEBON fee"), "dp_charge": T("DP charge"), "fees": T("Total fees"),
+                                    "weight_pct": T("Weight now"), "target_pct": T("Target %"),
+                                    "weight_after_pct": T("Weight after"), "flag": T("Check")})
     sm = plan.summary
     with kpi_row("rebalance"):
         kpi(T("Hypothetical sales"), npr(sm["sell_amount"]))
@@ -2385,7 +2390,7 @@ def page_rebalance():
         kpi(T("Estimated fees"), npr(sm["total_fees"], 2))
         kpi(T("Cash left over"), npr(sm["cash_left_over"], 2))
     with card():
-        st.markdown("**:material/rule: " + T("Assumptions and limitations") + "**")
+        card_head(T("Assumptions and limitations"), ":material/rule:")
         for line in (T("Hypothetical illustration only. No trade is placed by this app."),
                      T("Capital gains tax on the hypothetical sales is NOT included. Selling at a profit would also incur tax."),
                      T("NEPSE normally requires orders of at least {n} units (smaller quantities use the odd-lot facility). Check the current rule with your broker.").format(n=ui.num(rebalance.MIN_LOT_UNITS, "d")),
@@ -2415,7 +2420,7 @@ def page_rebalance():
                                        to_npt(datetime.now(timezone.utc).isoformat()))
     with card(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
         with st.container(gap="small"):
-            st.markdown("**:material/description: " + T("Risk assessment report") + "**")
+            card_head(T("Risk assessment report"), ":material/description:")
             st.caption(T("Profile, score breakdown, strategy comparison, hypothetical trades and fees, limitations{x}.").format(
                 x=T(", and Claude's explanation") if st.session_state.get("rb_explain") else ""))
         st.download_button(T("Download risk report (.md)"), report.encode("utf-8"),
@@ -2487,7 +2492,8 @@ def _page_news():
                 T("Recent NEPSE news from ShareSansar and MeroLagani (or your own). Claude classifies the tone; Python matches it to your holdings."))
     st.caption(T(news.NOT_A_PREDICTION))
     with card(horizontal=True, vertical_alignment="bottom", gap="medium"):
-        sources = st.multiselect(T("Sources"), list(news.SOURCES), default=list(news.SOURCES))
+        sources = st.pills(T("Sources"), list(news.SOURCES), default=list(news.SOURCES), selection_mode="multi",
+                           key="news_sources")
         if st.button(T("Download latest news"), icon=":material/download:", disabled=not sources):
             _news_download(sources)
     for msg, icon in st.session_state.get("news_msgs", []):
@@ -2566,7 +2572,7 @@ def _page_news():
     if not daily.empty:
         with st.grid(2, min_column_width=340, gap="medium"):
             with card(height="stretch"):
-                st.markdown("**" + T("Sentiment by day") + "**")
+                card_head(T("Sentiment by day"))
                 days = [ui.date(d) for d in daily["date"]]   # categorical axis: one bar per day, no clock times
                 fig = go.Figure([go.Bar(name=T(s.capitalize()), x=days, y=daily[s],
                                         marker_color=NEWS_COLORS[s]) for s in news.SENTIMENTS])
@@ -2579,7 +2585,7 @@ def _page_news():
             sec = view[view["analyzed"]].explode("sectors").dropna(subset=["sectors"])
             if not sec.empty:
                 with card():
-                    st.markdown("**" + T("Sentiment by sector") + "**")
+                    card_head(T("Sentiment by sector"))
                     c = (sec.groupby(["sectors", "sentiment"]).size().unstack(fill_value=0)
                          .reindex(columns=list(news.SENTIMENTS), fill_value=0))
                     fig = go.Figure([go.Bar(name=T(s.capitalize()), y=[T(x) for x in c.index], x=c[s],
@@ -2677,7 +2683,7 @@ def page_reports():
     with card():
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
             with st.container(gap="small"):
-                st.markdown("**:material/description: " + T("Portfolio report") + "**")
+                card_head(T("Portfolio report"), ":material/description:")
                 st.caption(T("Summary, every holding, realized sales and the rule-based risk check, with the price source and date."))
             st.download_button(T("Download report (.md)"),
                                reports.portfolio_report(summary, valued, res.realized, assessment, data_info(), stamp).encode("utf-8"),
@@ -2688,11 +2694,11 @@ def page_reports():
             kpi(T("Portfolio value"), npr(summary["market_value"]))
             kpi(T("Total profit / loss"), npr(summary["total_pl"], sign=True))
             kpi(T("Holdings"), ui.num(summary["holdings_count"], "d"))
-            kpi(T("Risk score"), (ui.num(assessment["score"], "d") + "/" + ui.num(100, "d"))
+            kpi(T("Risk score"), (ui.num(assessment["score"], "d") + " / " + ui.num(100, "d"))
                       if assessment["score"] is not None else "—")
 
     with card():
-        st.markdown("**:material/table_view: " + T("Spreadsheets (CSV)") + "**")
+        card_head(T("Spreadsheets (CSV)"), ":material/table_view:")
         st.caption(T("Open in Excel or Google Sheets."))
         with st.container(horizontal=True, gap="small"):
             exports = [(T("Holdings"), valued, "holdings"), (T("Realized sales"), res.realized, "realized_sales"),
@@ -2704,7 +2710,7 @@ def page_reports():
 
     with card(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
         with st.container(gap="small"):
-            st.markdown("**:material/balance: " + T("Risk assessment report") + "**")
+            card_head(T("Risk assessment report"), ":material/balance:")
             st.caption(T("Made on Risk & rebalancing for the profile and strategy you choose there."))
         st.page_link(PAGE_REB, label=T("Open Risk & rebalancing"), icon=":material/arrow_forward:")
 
@@ -2729,13 +2735,13 @@ def page_settings():
     left, right = st.columns(2, gap="medium")
     with left:
         with card():
-            st.markdown("**:material/translate: " + T("Language") + "**")
+            card_head(T("Language"), ":material/translate:")
             seg("Language / भाषा", list(i18n.LANGS), format_func=i18n.LANGS.get, required=True,
                                  default=st.session_state["lang"], key="set_lang",
                                  on_change=_pref, args=("set_lang", "lang", "lang"))
             st.caption(T("Numbers switch to Nepali digits with Nepali grouping (रु. १२,३४,५६७)."))
         with card():
-            st.markdown("**:material/key: " + T("Claude API") + "**")
+            card_head(T("Claude API"), ":material/key:")
             st.text_input(T("API key"), type="password", key="set_api_key", value=st.session_state["api_key_value"],
                           placeholder=T("uses ANTHROPIC_API_KEY if blank"), on_change=_set_api_key)
             if API_KEY:
@@ -2749,7 +2755,7 @@ def page_settings():
             st.caption(T("Claude only receives the computed figures shown at the bottom of each AI page."))
     with right:
         with card():
-            st.markdown("**:material/balance: " + T("Default risk profile") + "**")
+            card_head(T("Default risk profile"), ":material/balance:")
             st.caption(T("Used by Risk & rebalancing. You can still change it there."))
             levels = {"Low": T("Low"), "Medium": T("Medium"), "High": T("High")}
             horizons = {"Under 1 year": T("Under 1 year"), "1-3 years": T("1-3 years"), "3-5 years": T("3-5 years"),
@@ -2761,17 +2767,17 @@ def page_settings():
                                  default=db.get_setting("rb_horizon", "3-5 years"), key="set_hor",
                                  on_change=_pref, args=("set_hor", "rb_horizon", "rb_horizon"))
         with card():
-            st.markdown("**:material/monitoring: " + T("Market data") + "**")
+            card_head(T("Market data"), ":material/monitoring:")
             st.toggle(T("Download prices automatically when the app opens"),
                       value=db.get_setting("auto_refresh", "1") == "1", key="set_auto",
                       on_change=_pref, args=("set_auto", "auto_refresh"),
                       help=T("Only when prices could have changed: during trading hours, or if the saved prices are from before the last close."))
             price_status()
         with card():
-            st.markdown("**:material/contrast: " + T("Appearance") + "**")
+            card_head(T("Appearance"), ":material/contrast:")
             st.caption(T("Light or dark: open the ⋮ menu at the top right and choose System, Light or Dark. Dark is the designed default; System follows your device."))
     with card():
-        st.markdown("**:material/info: " + T("About this app") + "**")
+        card_head(T("About this app"), ":material/info:")
         st.caption(T("Prices come only from ShareSansar / MeroLagani downloads and are never estimated. All numbers are computed in Python; Claude only explains them and never recommends buying or selling a specific stock."))
         st.caption(T("Educational analysis, not investment advice."))
 

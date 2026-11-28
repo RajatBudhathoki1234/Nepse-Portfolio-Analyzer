@@ -115,3 +115,11 @@ def test_split_advisor_reply_without_markers_is_all_interpretation():
     # blocks in the wrong order are not trusted as data either
     parts = design.split_advisor_reply("**Interpretation**\nx\n**From your data**\ny")
     assert parts["data"] == "" and "From your data" in parts["interpretation"]
+
+
+def test_app_uses_card_head_not_markdown_headings():
+    """Heading order h1 -> h2: section titles are st.header / card_head, never '###'/'####' Markdown."""
+    from pathlib import Path
+    src = (Path(__file__).parent.parent / "app.py").read_text(encoding="utf-8")
+    assert 'st.markdown("####' not in src and 'st.markdown("###' not in src
+    assert "max_upload_size=statements.MAX_BYTES" in src          # uploader states the real 32 MB limit
