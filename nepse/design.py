@@ -46,6 +46,7 @@ ICONS = {
     "empty": ":material/inbox:", "news": ":material/newspaper:", "chart": ":material/candlestick_chart:",
     "watch": ":material/visibility:", "settings": ":material/settings:", "trade": ":material/swap_horiz:",
     "up": ":material/arrow_upward:", "down": ":material/arrow_downward:", "help": ":material/help:",
+    "insight": ":material/insights:",
 }
 
 # Sizes shared by pages: dataframe columns that hold dates / date-times get a fixed width so they are never

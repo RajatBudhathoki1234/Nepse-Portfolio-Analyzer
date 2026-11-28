@@ -270,3 +270,10 @@ def test_tables_show_dash_for_missing_and_arrows_for_gains(make):
     hold = at.dataframe[0].value
     assert list(hold["symbol"]) == ["NABIL", "UPPER"]                  # largest value first (60,000 > 9,000)
     assert list(hold.columns[:4]) == ["symbol", "market_value", "unrealized_pl", "unrealized_pct"]
+
+
+def test_dashboard_header_says_how_you_are_doing(make):
+    run, _ = make("priced")
+    at = run("page_dashboard")
+    # total P/L +9,000 on 60,000 put in = +15.00% (same hand check as test_ui_flows)
+    assert any("You're up Rs. 9,000 overall (+15.00%)." in m.value for m in at.markdown)

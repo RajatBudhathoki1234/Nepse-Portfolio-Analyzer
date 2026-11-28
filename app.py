@@ -586,9 +586,10 @@ SECTOR_NAMES = {s: T(s) for s in SECTORS}
 
 
 # ============================================================ shared page pieces
-def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True) -> None:
+def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True, status: str | None = None) -> None:
     """App bar shown on every page: title, market session, price freshness and source (market date
-    reported by the source + download time), Refresh and the glossary - one compact block."""
+    reported by the source + download time), Refresh and the glossary - one compact block.
+    `status` (Dashboard) replaces the static subtitle with one computed sentence in full-contrast text."""
     d = data_info()
     with st.container(key="appbar", gap="xxsmall"):
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
@@ -614,7 +615,10 @@ def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True) 
                         st.markdown(f"**{term}** - {meaning}")
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
                           gap="small"):
-            st.caption(subtitle, width="content")
+            if status:
+                st.markdown(ICONS["insight"] + " " + status, width="content")
+            else:
+                st.caption(subtitle, width="content")
             if "source" in d:
                 line = T("{src} · market date **{md}** · downloaded {dl}").format(
                     src=d["source"], md=market_date_text(d), dl=d["downloaded_at"])
@@ -996,7 +1000,12 @@ def _recent_card() -> None:
 
 
 def page_dashboard():
-    page_header(T("Dashboard"), ":material/dashboard:", T("Your whole portfolio at a glance."))
+    k = assessment = status = None
+    if not valued.empty:     # computed once, before the header, and reused below
+        k = portfolio.kpi_figures(summary, valued, tx)
+        assessment = risk.assess(valued, st.session_state.get("hist_stats"))
+        status = insights.dashboard_status(summary, k["total_return_pct"], len(assessment["flag_details"]), ui=ui)
+    page_header(T("Dashboard"), ":material/dashboard:", T("Your whole portfolio at a glance."), status=status)
     if tx.empty:
         get_started()
         return
@@ -1007,8 +1016,6 @@ def page_dashboard():
         return
 
     s = summary
-    k = portfolio.kpi_figures(s, valued, tx)
-    assessment = risk.assess(valued, st.session_state.get("hist_stats"))
     vh, traded = portfolio_value_history()
     spark_help = " " + T("Line: last {n} saved trading days.").format(n=ui.num(SPARK_DAYS, "d"))
     sp_value, sp_cost = spark(vh, "market_value"), spark(vh, "cost")
