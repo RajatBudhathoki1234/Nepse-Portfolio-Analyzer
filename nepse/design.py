@@ -53,6 +53,7 @@ ICONS = {
 # clipped (the grid measures text before the web font loads), and chart heights come from one scale.
 DATE_COL_PX = 104
 DATETIME_COL_PX = 150
+KPI_MIN_PX = 200             # narrowest KPI card before the row wraps: 5 across on desktop, 3 + 2 on tablets
 TEXT_NUMBER_COL_PX = 118     # numbers sent as display text (a column with "—" gaps), e.g. "Rs. 12,34,567.00"
 CHART_HEIGHT = {"meter": 46, "donut": 230, "standard": 300, "candles": 540}
 STEP_STATES = ("done", "current", "todo")       # onboarding step states, see insights.onboarding_steps

@@ -103,6 +103,13 @@ body {{ font-variant-numeric: tabular-nums; }}
   .st-key-kpis > div, .st-key-kpis > div:nth-child(n+4) {{ grid-column: span 1; }}
   .st-key-kpis > div:last-child {{ grid-column: span 2; }}
   .st-key-kpis [data-testid="stMetricValue"] {{ font-size: 18px; }} }}
+[class*="st-key-kpirow_"] {{ display: grid !important; gap: 0.6rem;
+  grid-template-columns: repeat(auto-fit, minmax({design.KPI_MIN_PX}px, 1fr)); }}
+[class*="st-key-kpirow_"] [data-testid="stMetricValue"] div {{ overflow: visible; text-overflow: clip; }}
+@media (min-width: 641px) {{ .st-key-kpirow_detail {{ grid-template-columns: repeat(4, minmax(0, 1fr)); }} }}
+@media (max-width: 640px) {{ [class*="st-key-kpirow_"] {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  [class*="st-key-kpirow_"] [data-testid="stMetricValue"] {{ font-size: 18px; }}
+  .st-key-appbar_desc {{ display: none; }} }}
 .st-key-appbar h1 {{ letter-spacing: -0.015em; padding: 0; }}
 .st-key-appbar h1 span[data-testid="stIconMaterial"] {{ color: var(--np-accent); }}
 .st-key-kpis [class*="st-key-card_"] {{ padding: 0.7rem 0.85rem; }}
@@ -136,6 +143,12 @@ def kpi(label: str, value, delta=None, *, height="stretch", **kw) -> None:
     """A metric on a card surface (replaces st.metric(border=True) so every KPI looks the same)."""
     with card(height=height):
         st.metric(label, value, delta, **kw)
+
+
+def kpi_row(name: str):
+    """A row of kpi() cards on one responsive CSS grid (.st-key-kpirow_*): as many per row as fit at
+    >= design.KPI_MIN_PX each - all in one row on desktop, two per row on phones."""
+    return st.container(key=f"kpirow_{name}", horizontal=True, gap="small")
 
 
 def seg(*args, **kw):
@@ -617,8 +630,9 @@ def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True, 
                           gap="small"):
             if status:
                 st.markdown(ICONS["insight"] + " " + status, width="content")
-            else:
-                st.caption(subtitle, width="content")
+            else:   # static page description: hidden on phones (CSS) to save ~40 px above the content
+                with st.container(key="appbar_desc", width="content"):
+                    st.caption(subtitle, width="content")
             if "source" in d:
                 line = T("{src} · market date **{md}** · downloaded {dl}").format(
                     src=d["source"], md=market_date_text(d), dl=d["downloaded_at"])
@@ -1460,7 +1474,7 @@ def _stock_detail(sym: str) -> None:
             st.page_link(PAGE_HIST, label=T("Price history"), icon=":material/candlestick_chart:",
                          query_params={"symbol": sym})
             st.page_link(PAGE_WATCH, label=T("Watchlist"), icon=":material/visibility:")
-        with st.grid(4, min_column_width=160, gap="small"):
+        with kpi_row("detail"):
             kpi(T("Units"), fmt_units(h.get("units")))
             kpi(T("Avg cost"), npr(h.get("avg_cost"), 2))
             kpi(T("LTP"), npr(h.get("ltp"), 2))
@@ -1509,7 +1523,7 @@ def page_holdings():
     unknown = no_priced_holdings()
     if unknown:
         prices_missing()
-    with st.grid(5, min_column_width=180, gap="small"):
+    with kpi_row("holdings"):
         kpi(T("Portfolio value"), "—" if unknown else npr(summary["market_value"]))
         kpi(T("Invested"), npr(summary["invested_cost"]))
         kpi(T("Unrealized P/L"), "—" if unknown else npr(summary["unrealized_pl"], sign=True),
@@ -1746,7 +1760,7 @@ def page_history():
                        zoom=True)
 
             s = risk.stock_stats(h["close"])
-            with st.grid(5, min_column_width=150, gap="small"):
+            with kpi_row("histstock"):
                 kpi(T("Period return"), pct(s.get("return_pct")))
                 kpi(T("Annual volatility"), pct(s.get("annual_volatility_pct"), sign=False),
                           help=ui.gloss("Volatility"))
@@ -1766,7 +1780,7 @@ def page_history():
             st.rerun()
         if stats:
             st.session_state["hist_stats"] = stats
-            with st.grid(3, min_column_width=180, gap="small"):
+            with kpi_row("histport"):
                 kpi(T("Annual volatility"), pct(stats["annual_volatility_pct"], sign=False))
                 kpi(T("Max drawdown"), pct(stats["max_drawdown_pct"]))
                 kpi(T("Return over {n} days").format(n=ui.num(stats["history_days"], "d")),
@@ -1863,7 +1877,7 @@ def page_advisor():
     with card(key="adv_facts"):
         with card_head(T("Verified figures"), ICONS["computed"]):
             verified_badge()
-        with st.grid(4, min_column_width=160, gap="small"):
+        with kpi_row("advisor"):
             kpi(T("Market value"), npr(summary["market_value"]))
             kpi(T("Total P/L"), npr(summary["total_pl"], sign=True))
             for label, key in ((T("Best performer"), "best_by_return_pct"), (T("Worst performer"), "worst_by_return_pct")):
@@ -2156,7 +2170,7 @@ def page_scenario():
     s = res.summary
     if res.excluded:
         st.caption(T("Left out (no downloaded price): {x}").format(x=", ".join(res.excluded)))
-    with st.grid(3, min_column_width=180, gap="small"):
+    with kpi_row("scenario"):
         kpi(T("Value now"), npr(s["value_before"]))
         kpi(T("Value in this scenario"), npr(s["value_after"]),
                   delta=npr(s["value_change"], sign=True) + " (" + pct(s["value_change_pct"]) + ")")
@@ -2365,7 +2379,7 @@ def page_rebalance():
                                 "weight_pct": T("Weight now"), "target_pct": T("Target %"),
                                 "weight_after_pct": T("Weight after"), "flag": T("Check")})
     sm = plan.summary
-    with st.grid(4, min_column_width=190, gap="small"):
+    with kpi_row("rebalance"):
         kpi(T("Hypothetical sales"), npr(sm["sell_amount"]))
         kpi(T("Hypothetical buys"), npr(sm["buy_amount"]))
         kpi(T("Estimated fees"), npr(sm["total_fees"], 2))
@@ -2540,7 +2554,7 @@ def _page_news():
     counts = analysed["sentiment"].value_counts()
     n_an = len(analysed)
     share = lambda k: pct(counts.get(k, 0) / n_an * 100, sign=False) if n_an else None  # noqa: E731
-    with st.grid(4, min_column_width=150, gap="small"):
+    with kpi_row("news"):
         kpi(T("Articles analysed"), ui.num(n_an, "d") + " / " + ui.num(len(view), "d"))
         kpi(":material/trending_up: " + T("Positive"), ui.num(int(counts.get("positive", 0)), "d"), share("positive"),
                   delta_color="off", delta_arrow="off")
@@ -2670,7 +2684,7 @@ def page_reports():
                                file_name=f"portfolio_report_{today}.md", mime="text/markdown",
                                icon=":material/download:", type="primary")
         verified_badge()
-        with st.grid(4, min_column_width=160, gap="small"):
+        with kpi_row("reports"):
             kpi(T("Portfolio value"), npr(summary["market_value"]))
             kpi(T("Total profit / loss"), npr(summary["total_pl"], sign=True))
             kpi(T("Holdings"), ui.num(summary["holdings_count"], "d"))
