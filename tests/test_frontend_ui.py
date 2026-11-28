@@ -212,3 +212,46 @@ def test_claude_error_is_explained_with_next_step(make):
     err = at.error[0].value
     assert "did not accept the API key" in err and "401" not in err
     assert any("Open Settings" in str(p.proto) for p in at.get("page_link"))
+
+
+# ------------------------------------------------------------ AI pages: no key, what is sent, two kinds of content
+@pytest.mark.parametrize("page", ["page_ai", "page_advisor", "page_statements"])
+def test_ai_pages_without_key_show_one_way_forward(make, page):
+    run, _ = make("priced")                     # key=None
+    at = run(page)
+    assert _btn(at, "aioff_go").proto.type == "primary"
+    assert "AI is off - no Claude API key" in _texts(at)
+    assert "Educational analysis, not investment advice." in _texts(at)
+
+
+def test_ai_buttons_are_disabled_without_key(make):
+    run, _ = make("priced")
+    at = run("page_ai")
+    assert [b for b in at.button if b.label == "Generate insights"][0].disabled
+    at = run("page_advisor")
+    assert at.chat_input[0].proto.disabled
+    assert all(b.disabled for b in at.button if b.proto.type == "secondary" and b.key is None)
+    at = run("page_scenario")
+    assert [b for b in at.button if b.label == "Convert with Claude"][0].disabled
+    assert "AI is off - add a Claude API key in Settings" in _texts(at)
+
+
+def test_ai_page_with_key_says_nothing_is_sent_until_pressed(make):
+    run, _ = make("priced", key="sk-test-not-used")      # nothing is pressed, so nothing is called
+    at = run("page_ai")
+    assert _btn(at, "aioff_go") is None
+    text = _texts(at)
+    assert "Nothing is sent to Claude until you press **Generate insights**." in text
+    assert "Computed from your data" in text and "AI interpretation" in text   # the legend
+
+
+def test_advisor_answer_is_split_into_data_and_interpretation(make):
+    run, _ = make("priced", key="sk-test-not-used")
+    answer = ("**From your data**\n- Value Rs. 69,000\n\n**Interpretation**\nNABIL is most of the portfolio.\n\n"
+              "*Educational analysis, not investment advice.*")
+    at = run("page_advisor", adv_msgs=[{"role": "user", "content": "Summary?"},
+                                       {"role": "assistant", "content": answer}])
+    text = _texts(at)
+    assert "From your data" in text and "- Value Rs. 69,000" in text
+    assert "NABIL is most of the portfolio." in text
+    assert "**From your data**" not in [m.value for m in at.markdown]          # markers became badges

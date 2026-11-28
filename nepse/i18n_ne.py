@@ -876,3 +876,25 @@ NE.update({
     "Your last saved prices (market date {md}) are still shown; nothing was changed. This is usually a short problem with the price website or your internet connection.": "पछिल्लो पटक सेभ भएको मूल्य (बजार मिति {md}) नै देखाइएको छ; केही पनि बदलिएको छैन। प्रायः यो मूल्य वेबसाइट वा इन्टरनेट जडानको छोटो समस्या हो।",
     "No prices are saved yet, so values show \"—\" until a download works. This is usually a short problem with the price website or your internet connection.": "अहिलेसम्म कुनै मूल्य सेभ भएको छैन, त्यसैले डाउनलोड नभएसम्म मूल्य \"—\" देखिन्छ। प्रायः यो मूल्य वेबसाइट वा इन्टरनेट जडानको छोटो समस्या हो।",
 })
+
+# ---- Nov 28: AI pages - no-key state, what is sent and when, two kinds of content
+NE.update({
+    "AI is off - no Claude API key": "AI बन्द छ - Claude API key छैन",
+    "Figures computed from your data still work. To get Claude's explanation, add a key in Settings; it is kept only for this browser session.": "तपाईंको डाटाबाट गणना गरिएका अङ्क अझै चल्छन्। Claude को व्याख्या चाहिए सेटिङमा key राख्नुहोस्; यो यही ब्राउजर सत्रका लागि मात्र रहन्छ।",
+    "Add an API key": "API key राख्नुहोस्",
+    "AI is off - add a Claude API key in Settings to use this button. Everything else here works without it.": "AI बन्द छ - यो बटन प्रयोग गर्न सेटिङमा Claude API key राख्नुहोस्। यहाँका अरू सबै कुरा यो बिना चल्छन्।",
+    "Nothing is sent to Claude until you press **{b}**.": "तपाईंले **{b}** नथिचेसम्म Claude लाई केही पनि पठाइँदैन।",
+    "Then only the computed figures under \"Exactly what is sent to Claude\" are sent - never your database.": "त्यसपछि \"Claude लाई ठ्याक्कै के पठाइन्छ\" मा देखाइएका गणना गरिएका अङ्क मात्र पठाइन्छन् - तपाईंको डाटाबेस कहिल्यै होइन।",
+    "calculated in Python from your trades and downloaded prices": "तपाईंका कारोबार र डाउनलोड गरिएको मूल्यबाट Python मा गणना",
+    "Claude's reading of those figures - check it against them": "ती अङ्कको Claude को व्याख्या - अङ्कसँग भिडाएर हेर्नुहोस्",
+    "From your data": "तपाईंको डाटाबाट",
+    "Figures Claude quoted from the computed data sent with your question. Compare them with the verified figures above.": "प्रश्नसँग पठाइएको गणना गरिएको डाटाबाट Claude ले उद्धृत गरेका अङ्क। माथिका प्रमाणित अङ्कसँग तुलना गर्नुहोस्।",
+    "Verified figures": "प्रमाणित अङ्क",
+    "Suggested questions - one click sends the question and the verified figures to Claude:": "सुझाइएका प्रश्न - एक क्लिकमै प्रश्न र प्रमाणित अङ्क Claude लाई पठाइन्छ:",
+    "Nothing is sent to Claude until you click a suggested question or send a message. Each message sends your question, this chat and the verified figures - never your database.": "सुझाइएको प्रश्न नथिचेसम्म वा सन्देश नपठाएसम्म Claude लाई केही पठाइँदैन। हरेक सन्देशले तपाईंको प्रश्न, यो कुराकानी र प्रमाणित अङ्क पठाउँछ - तपाईंको डाटाबेस कहिल्यै होइन।",
+    "Add a Claude API key in Settings to chat": "कुराकानी गर्न सेटिङमा Claude API key राख्नुहोस्",
+    "Add a Claude API key in Settings to ask questions": "प्रश्न सोध्न सेटिङमा Claude API key राख्नुहोस्",
+    "Then only the pages you selected are sent; the result is saved, so the same pages are never sent twice.": "त्यसपछि तपाईंले छानेका पेज मात्र पठाइन्छन्; नतिजा सेभ हुन्छ, त्यसैले उही पेज दोहोर्‍याएर पठाइँदैन।",
+    "Then only your sentence and the names of your stocks and sectors are sent.": "त्यसपछि तपाईंको वाक्य र तपाईंका सेयर तथा क्षेत्रका नाम मात्र पठाइन्छन्।",
+    "Then the headline and text of those articles are sent (treated as untrusted data); each result is saved and never sent again.": "त्यसपछि ती समाचारको शीर्षक र पाठ पठाइन्छ (अविश्वसनीय डाटाको रूपमा); हरेक नतिजा सेभ हुन्छ र फेरि पठाइँदैन।",
+})

@@ -279,6 +279,59 @@ def ai_error(e: Exception, key: str) -> None:
             st.code(str(e)[:800], language=None, wrap_lines=True)
 
 
+def ai_off_notice(full: bool = True) -> None:
+    """Shown on AI features when no Claude API key is found. Full: a card whose one action opens Settings.
+    Inline: one caption next to a disabled AI button."""
+    if API_KEY:
+        return
+    if not full:
+        st.caption(ICONS["key_off"] + " " + T("AI is off - add a Claude API key in Settings to use this button. Everything else here works without it."))
+        return
+    with card(key="aioff", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        with st.container(gap="xxsmall"):
+            st.markdown(f"{ICONS['key_off']} **" + T("AI is off - no Claude API key") + "**")
+            st.caption(T("Figures computed from your data still work. To get Claude's explanation, add a key in Settings; it is kept only for this browser session."))
+        if st.button(T("Add an API key"), icon=ICONS["key"], type="primary", key="aioff_go"):
+            st.switch_page(PAGE_SET)
+
+
+def ai_send_note(button: str, what: str | None = None) -> None:
+    """Under every AI button: nothing leaves the computer until it is pressed, and what is sent then."""
+    st.caption(ICONS["lock"] + " " + T("Nothing is sent to Claude until you press **{b}**.").format(b=button) + " "
+               + (what or T("Then only the computed figures under \"Exactly what is sent to Claude\" are sent - never your database.")))
+
+
+def content_legend() -> None:
+    """Key for the two kinds of content on AI pages."""
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        verified_badge()
+        st.caption(T("calculated in Python from your trades and downloaded prices"), width="content")
+        st.badge(T("AI interpretation"), icon=ICONS["ai"], color="violet")
+        st.caption(T("Claude's reading of those figures - check it against them"), width="content")
+
+
+def disclaimer() -> None:
+    st.caption(ICONS["info"] + " " + T("Educational analysis, not investment advice."))
+
+
+def advisor_reply(text: str, i: int) -> None:
+    """An advisor answer laid out by kind: figures Claude quoted from your data, then its interpretation
+    (violet AI panel). Text without the two blocks is shown as interpretation, never as data."""
+    parts = design.split_advisor_reply(text)
+    if parts["lead"]:
+        st.markdown(parts["lead"])
+    if parts["data"]:
+        with st.container(gap="xxsmall"):
+            st.badge(T("From your data"), icon=":material/database:", color="blue",
+                     help=T("Figures Claude quoted from the computed data sent with your question. Compare them with the verified figures above."))
+            st.markdown(parts["data"])
+    with card(key=f"aipanel_adv{i}"):
+        st.badge(T("AI interpretation"), icon=ICONS["ai"], color="violet")
+        st.markdown(parts["interpretation"] or "—")
+    if parts["footer"]:
+        st.caption(ICONS["info"] + " " + T(parts["footer"]))
+
+
 def verified_badge() -> None:
     st.badge(T("Computed from your data"), icon=":material/verified:", color="green")
 
@@ -1668,6 +1721,8 @@ def page_ai():
         empty_state(T("Add holdings first"), T("AI insights explain your own portfolio, so they need at least one holding."),
                     ICONS["ai"], holdings_next_step(), key="ai_empty")
         return
+    ai_off_notice()
+    content_legend()
     assessment = risk.assess(valued, st.session_state.get("hist_stats"))
     goals = {"Long-term growth": T("Long-term growth"), "Regular dividend income": T("Regular dividend income"),
              "Short-term trading": T("Short-term trading"),
@@ -1706,8 +1761,9 @@ def page_ai():
             _stat(T("Effective no. of holdings"), ui.num(eff, ".2f") if eff is not None else "—",
                   help=T("1 ÷ sum of squared weights. Lower means more concentrated."))
         st.caption(T("Claude explains these computed figures. It never calculates prices or recommends buying or selling a stock."))
-        generate = st.button(T("Generate insights"), type="primary", icon=":material/auto_awesome:", width="stretch",
+        generate = st.button(T("Generate insights"), type="primary", icon=ICONS["ai"], width="stretch",
                              disabled=not API_KEY, help=None if API_KEY else T("No API key found. AI features are off; everything else works."))
+        ai_send_note(T("Generate insights"))
     if generate:
         try:
             with st.spinner(T("Asking Claude...")):
@@ -1717,6 +1773,7 @@ def page_ai():
     if st.session_state.get("ai_text"):
         ai_panel(st.session_state["ai_text"], T("Portfolio analysis"), "insights")
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p1")
+    disclaimer()
 
 
 # ============================================================ AI advisor (chat)
@@ -1731,6 +1788,8 @@ def page_advisor():
         empty_state(T("Add holdings first"), T("The advisor answers questions about your own portfolio, so it needs at least one holding."),
                     ":material/forum:", holdings_next_step(), key="adv_empty")
         return
+    ai_off_notice()
+    content_legend()
     di = data_info()
     if "source" not in di:
         st.warning(T("No market prices downloaded yet, so the advisor can only discuss cost, realized P/L and dividends."),
@@ -1738,8 +1797,9 @@ def page_advisor():
     payload = advisor.facts(summary, valued, res.realized, risk.assess(valued, st.session_state.get("hist_stats")),
                             di, res.dividends)
     rk = payload["rankings"]
-    with card():
-        st.markdown("**" + T("Verified figures (calculated in Python)") + "**")
+    with card(key="adv_facts"):
+        with card_head(T("Verified figures"), ICONS["computed"]):
+            verified_badge()
         with st.grid(4, min_column_width=160, gap="small"):
             kpi(T("Market value"), npr(summary["market_value"]))
             kpi(T("Total P/L"), npr(summary["total_pl"], sign=True))
@@ -1749,15 +1809,22 @@ def page_advisor():
                           delta=pct(top["unrealized_pct"]) if top else None)
 
     msgs = st.session_state.setdefault("adv_msgs", [])
+    st.caption(T("Suggested questions - one click sends the question and the verified figures to Claude:"))
     with st.container(horizontal=True, gap="small"):
         for q in advisor.SUGGESTED:
-            st.button(T(q), on_click=_ask, args=(T(q),), icon=":material/lightbulb:", type="secondary")
+            st.button(T(q), on_click=_ask, args=(T(q),), icon=":material/lightbulb:", type="secondary",
+                      disabled=not API_KEY)
         if msgs:
             st.button(T("Clear chat"), on_click=msgs.clear, icon=":material/delete_sweep:", type="tertiary")
-    for m in msgs:
+    for i, m in enumerate(msgs):
         with st.chat_message(m["role"]):
-            st.markdown(m["content"])
-    prompt = st.chat_input(T("Ask about your portfolio...")) or st.session_state.pop("adv_pending", None)
+            if m["role"] == "assistant":
+                advisor_reply(m["content"], i)
+            else:
+                st.markdown(m["content"])
+    st.caption(ICONS["lock"] + " " + T("Nothing is sent to Claude until you click a suggested question or send a message. Each message sends your question, this chat and the verified figures - never your database."))
+    prompt = st.chat_input(T("Ask about your portfolio...") if API_KEY else T("Add a Claude API key in Settings to chat"),
+                           disabled=not API_KEY) or st.session_state.pop("adv_pending", None)
     if prompt:
         msgs.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
@@ -1767,11 +1834,12 @@ def page_advisor():
                 with st.spinner(T("Asking Claude...")):
                     text = st.write_stream(advisor.stream_reply(msgs, payload, API_KEY, model))
                 msgs.append({"role": "assistant", "content": text})
+                st.rerun()      # redraw the answer split into 'From your data' and 'AI interpretation'
             except ai.AIUnavailable as e:
                 msgs.pop()
                 ai_error(e, "e1")
-    st.caption(T("**From your data** = figures calculated by this app. **Interpretation** = Claude's opinion. Educational analysis, not investment advice."))
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p2")
+    disclaimer()
 
 
 # ============================================================ financial statement analyzer
@@ -1811,6 +1879,7 @@ def page_statements():
     page_header(T("Financial statements"), ":material/description:",
                 T("Upload a company's annual or quarterly report (PDF). Claude reads the figures; Python checks each one against its page and calculates the ratios."),
                 show_prices=False)
+    ai_off_notice()
     up = st.file_uploader(T("Financial report (PDF)"), type="pdf")
     if not up:
         with st.grid(3, min_column_width=220, gap="small"):
@@ -1840,7 +1909,9 @@ def page_statements():
     key = statements.cache_key(info, pages, "extract")
     raw = db.get_cached(key)
     if raw is None:
-        if not st.button(T("Extract figures with Claude"), type="primary", icon=":material/auto_awesome:"):
+        clicked = st.button(T("Extract figures with Claude"), type="primary", icon=ICONS["ai"], disabled=not API_KEY)
+        ai_send_note(T("Extract figures with Claude"), T("Then only the pages you selected are sent; the result is saved, so the same pages are never sent twice."))
+        if not clicked:
             return
         try:
             with st.spinner(T("Claude is reading the report. This can take a minute...")):
@@ -1893,7 +1964,9 @@ def page_statements():
     lang = "Nepali" if ui.ne else "English"
     skey = statements.cache_key(info, pages, "summary:" + lang)
     summary_text = db.get_cached(skey)
-    if summary_text is None and st.button(T("Write executive summary"), icon=":material/summarize:"):
+    if summary_text is None:
+        ai_send_note(T("Write executive summary"))
+    if summary_text is None and st.button(T("Write executive summary"), icon=":material/summarize:", disabled=not API_KEY):
         try:
             with st.spinner(T("Asking Claude...")):
                 summary_text = statements.summarize(payload, API_KEY, model, lang)
@@ -1915,7 +1988,8 @@ def page_statements():
             st.markdown(m["content"])
             if m.get("pages"):
                 st.caption(T("Pages cited: {p}").format(p=", ".join(ui.num(p, "d") for p in m["pages"])))
-    q = st.chat_input(T("e.g. What was the net profit and how did it change?"))
+    q = st.chat_input(T("e.g. What was the net profit and how did it change?") if API_KEY
+                      else T("Add a Claude API key in Settings to ask questions"), disabled=not API_KEY)
     if q:
         msgs.append({"role": "user", "content": q})
         try:
@@ -1927,6 +2001,7 @@ def page_statements():
             ai_error(e, "e4")
         st.rerun()
     show_payload(payload, T("Exactly what is sent to Claude for the summary (computed numbers only)"), "stmt")
+    disclaimer()
 
 
 # ============================================================ scenario simulator
@@ -1968,8 +2043,13 @@ def page_scenario():
                  on_change=_apply_preset, help=T("One click fills the price changes below. No API key needed."))
         text = st.text_area(T("Or describe your own"), key="sc_text",
                             placeholder=T("e.g. banks fall 15%, hydropower rises 10%, NABIL drops 25%"))
-        if st.button(T("Convert with Claude"), type="primary", icon=":material/auto_awesome:",
-                     disabled=not text.strip()):
+        convert = st.button(T("Convert with Claude"), type="primary", icon=ICONS["ai"],
+                            disabled=not text.strip() or not API_KEY)
+        if API_KEY:
+            ai_send_note(T("Convert with Claude"), T("Then only your sentence and the names of your stocks and sectors are sent."))
+        else:
+            ai_off_notice(full=False)
+        if convert:
             try:
                 with st.spinner(T("Asking Claude...")):
                     out = scenario.parse_scenario(text, syms, secs, API_KEY, model)
@@ -2049,7 +2129,12 @@ def page_scenario():
         x=ui.num(rb["score"] or 0, "d"), y=ui.num(ra["score"] or 0, "d")))
 
     payload = scenario.explain_payload(res, shocks, st.session_state.get("sc_text", ""), data_info())
-    if st.button(T("Explain with Claude"), icon=":material/auto_awesome:"):
+    explain = st.button(T("Explain with Claude"), icon=ICONS["ai"], disabled=not API_KEY, key="sc_explain_btn")
+    if API_KEY:
+        ai_send_note(T("Explain with Claude"))
+    else:
+        ai_off_notice(full=False)
+    if explain:
         try:
             with st.spinner(T("Asking Claude...")):
                 st.session_state["sc_explain"] = scenario.explain_scenario(
@@ -2060,6 +2145,7 @@ def page_scenario():
         ai_panel(st.session_state["sc_explain"], T("What this scenario means"), "scenario",
                  T("Hypothetical scenario you chose, not a forecast. Written by Claude from the computed figures above."))
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p3")
+    disclaimer()
 
 
 # ============================================================ risk & rebalancing
@@ -2227,7 +2313,13 @@ def page_rebalance():
 
     profile = {"risk_tolerance": tolerance, "time_horizon": horizon}
     payload = rebalance.explain_payload(profile, score, assessment, comparison, strat, data_info(), excluded)
-    if st.button(T("Explain with Claude"), type="primary", icon=":material/auto_awesome:", key="rb_explain_btn"):
+    explain = st.button(T("Explain with Claude"), type="primary", icon=ICONS["ai"], key="rb_explain_btn",
+                        disabled=not API_KEY)
+    if API_KEY:
+        ai_send_note(T("Explain with Claude"))
+    else:
+        ai_off_notice(full=False)
+    if explain:
         try:
             with st.spinner(T("Asking Claude...")):
                 st.session_state["rb_explain"] = rebalance.explain(payload, API_KEY, model,
@@ -2248,6 +2340,7 @@ def page_rebalance():
                            file_name=f"risk_report_{date.today().isoformat()}.md", mime="text/markdown",
                            icon=":material/download:", type="primary")
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p4")
+    disclaimer()
 
 
 # ============================================================ news sentiment
@@ -2336,7 +2429,12 @@ def _page_news():
         calls = -(-n // news.BATCH_SIZE)
         st.info(T("{n} articles are not analysed yet. Analysing {k} now takes {c} Claude calls; saved results are never sent again.").format(
             n=ui.num(len(pending), "d"), k=ui.num(n, "d"), c=ui.num(calls, "d")), icon=":material/info:")
-        if st.button(T("Analyse with Claude"), type="primary", icon=":material/auto_awesome:"):
+        analyse = st.button(T("Analyse with Claude"), type="primary", icon=ICONS["ai"], disabled=not API_KEY)
+        if API_KEY:
+            ai_send_note(T("Analyse with Claude"), T("Then the headline and text of those articles are sent (treated as untrusted data); each result is saved and never sent again."))
+        else:
+            ai_off_notice(full=False)
+        if analyse:
             todo = arts[arts["id"].isin(pending[:n])].to_dict("records")
             known = set(prices["symbol"]) if not prices.empty else set()
             known |= set(valued["symbol"]) if not valued.empty else set()
@@ -2466,14 +2564,17 @@ def _page_news():
     hit = db.get_cached(news.daily_key(payload, language))
     if hit:
         ai_panel(hit["text"], T("Daily market sentiment summary"), "newsday", T("Saved summary - no new Claude call."))
-    elif st.button(T("Summarise this day with Claude"), icon=":material/auto_awesome:"):
+    elif API_KEY and st.button(T("Summarise this day with Claude"), icon=ICONS["ai"]):
         try:
             with st.spinner(T("Asking Claude...")):
                 text, _ = news.daily_summary(payload, db.get_cached, db.save_cached, API_KEY, model, language)
             ai_panel(text, T("Daily market sentiment summary"), "newsday")
         except (ai.AIUnavailable, news.NewsError) as e:
             ai_error(e, "e9")
+    if not hit:
+        ai_send_note(T("Summarise this day with Claude")) if API_KEY else ai_off_notice(full=False)
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p5")
+    disclaimer()
 
 
 # ============================================================ reports
