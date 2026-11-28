@@ -277,3 +277,15 @@ def test_dashboard_header_says_how_you_are_doing(make):
     at = run("page_dashboard")
     # total P/L +9,000 on 60,000 put in = +15.00% (same hand check as test_ui_flows)
     assert any("You're up Rs. 9,000 overall (+15.00%)." in m.value for m in at.markdown)
+
+
+@pytest.mark.parametrize("page,label", [("page_ai", None), ("page_advisor", "Market value"),
+                                        ("page_reports", "Portfolio value")])
+def test_no_prices_never_shows_rs_zero_value_elsewhere(make, page, label):
+    run, _ = make("noprices")
+    at = run(page)
+    if label:
+        assert {m.label: m.value for m in at.metric}[label] == "—"
+    if page == "page_ai":     # 'What Claude receives' stats: value unknown -> "—" (Total P/L Rs. 0 here is real:
+        md = [m.value for m in at.markdown]                                    # no sales, no dividends)
+        assert "**—**" in md and md.count("**Rs. 0**") == 1

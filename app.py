@@ -1838,7 +1838,7 @@ def page_ai():
                          help=T("From fixed rules, not AI: {rules}.").format(rules=risk_rules_text()))
         eff = assessment["metrics"].get("effective_holdings")
         with st.grid(2, min_column_width=120, gap="small"):
-            _stat(T("Portfolio value"), npr(summary["market_value"]))
+            _stat(T("Portfolio value"), "—" if no_priced_holdings() else npr(summary["market_value"]))
             _stat(T("Total profit / loss"), npr(summary["total_pl"], sign=True))
             _stat(T("Holdings"), ui.num(summary["holdings_count"], "d"))
             _stat(T("Effective no. of holdings"), ui.num(eff, ".2f") if eff is not None else "—",
@@ -1884,7 +1884,7 @@ def page_advisor():
         with card_head(T("Verified figures"), ICONS["computed"]):
             verified_badge()
         with kpi_row("advisor"):
-            kpi(T("Market value"), npr(summary["market_value"]))
+            kpi(T("Market value"), "—" if no_priced_holdings() else npr(summary["market_value"]))
             kpi(T("Total P/L"), npr(summary["total_pl"], sign=True))
             for label, key in ((T("Best performer"), "best_by_return_pct"), (T("Worst performer"), "worst_by_return_pct")):
                 top = rk[key][0] if rk[key] else None
@@ -2693,7 +2693,7 @@ def page_reports():
                                icon=":material/download:", type="primary")
         verified_badge()
         with kpi_row("reports"):
-            kpi(T("Portfolio value"), npr(summary["market_value"]))
+            kpi(T("Portfolio value"), "—" if no_priced_holdings() else npr(summary["market_value"]))
             kpi(T("Total profit / loss"), npr(summary["total_pl"], sign=True))
             kpi(T("Holdings"), ui.num(summary["holdings_count"], "d"))
             kpi(T("Risk score"), (ui.num(assessment["score"], "d") + " / " + ui.num(100, "d"))
