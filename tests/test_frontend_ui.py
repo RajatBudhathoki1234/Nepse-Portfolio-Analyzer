@@ -111,3 +111,31 @@ def test_transactions_opens_import_tab_from_get_started(make):
     run, _ = make("empty")
     at = run("page_transactions", tx_open_import=True)
     assert "tx_open_import" not in at.session_state               # one-shot flag consumed
+
+
+# ------------------------------------------------------------ holdings with no downloaded price
+def test_no_prices_shows_dash_not_zero_on_dashboard(make):
+    run, _ = make("noprices")
+    at = run("page_dashboard")
+    m = {x.label: x.value for x in at.metric}
+    assert m["Portfolio value"] == "—" and m["Today's change"] == "—"       # unknown, never Rs. 0
+    assert m["Invested"] == "Rs. 60,000"                                      # 100 x 500 + 50 x 200
+    assert _btn(at, "pm_refresh").proto.type == "primary"
+    text = _texts(at)
+    assert "No prices downloaded yet" in text
+    assert "Check the symbol spelling" not in text                            # not a spelling problem
+    assert "unrealized —" in text and "unrealized Rs. 0" not in text
+
+
+def test_no_prices_shows_dash_on_holdings(make):
+    run, _ = make("noprices")
+    at = run("page_holdings")
+    m = {x.label: x.value for x in at.metric}
+    assert m["Portfolio value"] == "—" and m["Unrealized P/L"] == "—"
+
+
+def test_priced_dashboard_has_no_missing_prices_banner(make):
+    run, _ = make("priced")
+    at = run("page_dashboard")
+    assert _btn(at, "pm_refresh") is None
+    assert {x.label: x.value for x in at.metric}["Portfolio value"] == "Rs. 69,000"   # 100 x 600 + 50 x 180

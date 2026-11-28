@@ -60,8 +60,10 @@ def headline(summary: dict, valued: pd.DataFrame, t: dict = THRESHOLDS, ui=EN) -
     """Short sentences about the portfolio as (material icon, markdown text). Numbers only from inputs."""
     out: list[tuple[str, str]] = []
     total = summary["total_pl"]
-    parts = dict(u=ui.npr(summary["unrealized_pl"], sign=True), r=ui.npr(summary["realized_pl"], sign=True),
-                 d=ui.npr(summary["dividends_received"]))
+    # With holdings but no downloaded price at all, unrealized P/L is unknown: say "—", not "Rs. 0".
+    unknown = not valued.empty and "market_value" in valued and valued["market_value"].notna().sum() == 0
+    parts = dict(u="—" if unknown else ui.npr(summary["unrealized_pl"], sign=True),
+                 r=ui.npr(summary["realized_pl"], sign=True), d=ui.npr(summary["dividends_received"]))
     if total >= 0:
         out.append((":material/trending_up:", ui.T(
             "You're **up {total}** overall (unrealized {u}, realized {r}, dividends {d}).").format(

@@ -513,7 +513,9 @@ def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True) 
     if res.errors:
         st.error("\n".join(f"- {e}" for e in res.errors), title=T("Check your transactions"),
                  icon=":material/error:")
-    if show_prices and summary["unpriced_symbols"]:
+    # With no price list at all, prices_missing() explains it on the page; this warning is for symbols the
+    # downloaded list does not contain (usually a spelling problem).
+    if show_prices and summary["unpriced_symbols"] and not prices.empty:
         st.warning(T("No price found for: {syms}. These are excluded from market value and P/L totals (we never guess a price). Check the symbol spelling.").format(
             syms=", ".join(summary["unpriced_symbols"])), icon=":material/warning:")
 
@@ -533,6 +535,21 @@ def empty_state(title: str, body: str) -> None:
         st.markdown(f"**{title}**", text_alignment="center")
         st.caption(body, text_alignment="center")
         st.page_link(PAGE_TX, label=T("Go to Transactions"), icon=":material/arrow_forward:")
+
+
+def no_priced_holdings() -> bool:
+    """True when you hold shares but none of them has a downloaded price (values are unknown, not zero)."""
+    return not valued.empty and valued["market_value"].notna().sum() == 0
+
+
+def prices_missing() -> None:
+    """Shown instead of zeros when none of the holdings has a downloaded price. One action: Refresh prices."""
+    with card(key="pricesmissing", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        with st.container(gap="xxsmall"):
+            title = T("No prices downloaded yet") if prices.empty else T("No price found for any of your holdings")
+            st.markdown(f"{ICONS['prices']} **{title}**")
+            st.caption(T("Value, unrealized profit/loss and today's change need downloaded prices, so they show \"—\" - never a guess. What you invested, realized profit and dividends are shown."))
+        st.button(T("Refresh prices"), icon=ICONS["refresh"], type="primary", key="pm_refresh", on_click=_refresh_clicked)
 
 
 def _step_head(n: int, state: str, title: str) -> None:
@@ -843,10 +860,14 @@ def page_dashboard():
     vh, traded = portfolio_value_history()
     spark_help = " " + T("Line: last {n} saved trading days.").format(n=ui.num(SPARK_DAYS, "d"))
     sp_value, sp_cost = spark(vh, "market_value"), spark(vh, "cost")
+    unknown = no_priced_holdings()          # value / unrealized / today are unknown, not Rs. 0
+    if unknown:
+        prices_missing()
 
     # Row 1 - five KPI cards (sparklines only from saved real closes)
     with st.container(key="kpis", horizontal=True, gap="small"):   # CSS grid: 5 / 3+2 / 2+2+1
-        kpi(T("Portfolio value"), npr(s["market_value"]), pct(s["unrealized_pct"]) if s["unrealized_pl"] else None,
+        kpi(T("Portfolio value"), "—" if unknown else npr(s["market_value"]),
+            pct(s["unrealized_pct"]) if s["unrealized_pl"] and not unknown else None,
             delta_description=T("vs cost"), chart_data=sp_value, chart_type="area",
             help=T("Holdings at the latest downloaded prices. Stocks without a price are left out.")
             + (spark_help if sp_value else ""))
@@ -856,15 +877,17 @@ def page_dashboard():
             help=T("Invested in current holdings") + ": " + T("What the shares you hold now cost, including fees (FIFO).")
             + (spark_help if sp_cost else ""))
         kpi(T("Total profit / loss"), npr(s["total_pl"], sign=True),
-            T("Unrealized {x}").format(x=npr(s["unrealized_pl"], sign=True)), delta_color="off", delta_arrow="off",
+            T("Realized + dividends only") if unknown else T("Unrealized {x}").format(x=npr(s["unrealized_pl"], sign=True)),
+            delta_color="off", delta_arrow="off",
             help=T("Unrealized {u} + realized {r} + dividends {d}. Estimated capital gains tax on sales: {x} (an estimate, not deducted).").format(
-                u=npr(s["unrealized_pl"], sign=True), r=npr(s["realized_pl"], sign=True),
+                u="—" if unknown else npr(s["unrealized_pl"], sign=True), r=npr(s["realized_pl"], sign=True),
                 d=npr(s["dividends_received"]), x=npr(s["estimated_cgt"])))
         kpi(T("Total return"), pct(k["total_return_pct"]) if k["total_return_pct"] is not None else "—",
-            T("on {x} put in").format(x=npr(k["money_in"])), delta_color="off", delta_arrow="off",
+            T("Realized + dividends only") if unknown else T("on {x} put in").format(x=npr(k["money_in"])),
+            delta_color="off", delta_arrow="off",
             help=T("Total profit / loss ÷ everything you paid for shares you bought (price × units + fees). Not annualised."))
-        kpi(T("Today's change"), npr(s["day_change"], sign=True),
-            pct(k["day_change_pct"]) if k["day_change_pct"] is not None else None,
+        kpi(T("Today's change"), "—" if unknown else npr(s["day_change"], sign=True),
+            pct(k["day_change_pct"]) if k["day_change_pct"] is not None and not unknown else None,
             help=T("Change in value of your priced holdings since the previous close reported by the price source."))
 
     # Row 2 - performance (65%) and risk overview (35%)
@@ -875,9 +898,7 @@ def page_dashboard():
     with right:
         _risk_card(assessment)
 
-    if priced.empty:
-        st.info(T("Charts appear once prices are downloaded."), icon=":material/info:")
-    else:
+    if not priced.empty:   # with no priced holding, prices_missing() above already says what to do
         # Row 3 - composition
         with st.grid(3, min_column_width=300, gap="small"):
             with card(key="alloc_stock", height="stretch"):
@@ -1305,11 +1326,15 @@ def page_holdings():
         empty_state(T("No holdings yet"), T("Add trades on the Transactions page to see them here."))
         return
 
+    unknown = no_priced_holdings()
+    if unknown:
+        prices_missing()
     with st.grid(5, min_column_width=180, gap="small"):
-        kpi(T("Portfolio value"), npr(summary["market_value"]))
+        kpi(T("Portfolio value"), "—" if unknown else npr(summary["market_value"]))
         kpi(T("Invested"), npr(summary["invested_cost"]))
-        kpi(T("Unrealized P/L"), npr(summary["unrealized_pl"], sign=True),
-            pct(summary["unrealized_pct"]) if summary["unrealized_pl"] else None, help=ui.gloss("Unrealized P/L"))
+        kpi(T("Unrealized P/L"), "—" if unknown else npr(summary["unrealized_pl"], sign=True),
+            pct(summary["unrealized_pct"]) if summary["unrealized_pl"] and not unknown else None,
+            help=ui.gloss("Unrealized P/L"))
         kpi(T("Realized P/L"), npr(summary["realized_pl"], sign=True), help=ui.gloss("Realized P/L"))
         kpi(T("Dividends received"), npr(summary["dividends_received"]), help=ui.gloss("Dividends"))
     with card():

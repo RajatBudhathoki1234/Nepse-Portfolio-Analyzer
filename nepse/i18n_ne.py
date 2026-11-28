@@ -835,3 +835,11 @@ NE.update({
     "Type a trade": "कारोबार लेख्नुहोस्",
     "Value, profit/loss, dividends, tax estimate and the risk check appear here as soon as you have trades. This guide then disappears.": "कारोबार थपिनेबित्तिकै मूल्य, नाफा/नोक्सान, लाभांश, कर अनुमान र जोखिम जाँच यहाँ देखिन्छ। त्यसपछि यो निर्देशिका हट्छ।",
 })
+
+# ---- Nov 28: holdings without any downloaded price show "—", never Rs. 0
+NE.update({
+    "No prices downloaded yet": "अहिलेसम्म मूल्य डाउनलोड भएको छैन",
+    "No price found for any of your holdings": "तपाईंको कुनै पनि होल्डिङको मूल्य भेटिएन",
+    "Value, unrealized profit/loss and today's change need downloaded prices, so they show \"—\" - never a guess. What you invested, realized profit and dividends are shown.": "मूल्य, अप्राप्त नाफा/नोक्सान र आजको परिवर्तनका लागि डाउनलोड गरिएको मूल्य चाहिन्छ, त्यसैले ती \"—\" देखिन्छन् - कहिल्यै अनुमान गरिँदैन। लगानी, प्राप्त नाफा र लाभांश देखाइएका छन्।",
+    "Realized + dividends only": "प्राप्त नाफा + लाभांश मात्र",
+})
