@@ -818,3 +818,20 @@ NE_GLOSSARY: dict[str, tuple[str, str]] = {
     "Volatility": ("उतारचढाव", "मूल्य कति उफ्रिन्छ, वार्षिक हिसाबमा। बढी भए बढी अस्थिर।"),
     "Max drawdown": ("सबैभन्दा ठूलो गिरावट", "अवधिभित्र उच्च बिन्दुबाट पछिल्लो न्यूनतमसम्मको सबैभन्दा ठूलो गिरावट।"),
 }
+
+# ---- Nov 28: get-started card (Dashboard, first run)
+NE.update({
+    "Get started": "सुरु गर्नुहोस्",
+    "{d} of {n} done": "{n} मध्ये {d} पूरा",
+    "Three steps to see your whole portfolio in one place: value, profit/loss, dividends and a risk check. Your trades stay on this computer.": "तीन चरणमा पूरै पोर्टफोलियो एकै ठाउँमा हेर्नुहोस्: मूल्य, नाफा/नोक्सान, लाभांश र जोखिम जाँच। तपाईंका कारोबार यही कम्प्युटरमा रहन्छन्।",
+    "Step {n}": "चरण {n}",
+    "Do this now": "अहिले यो गर्नुहोस्",
+    "Next": "त्यसपछि",
+    "{n} prices saved from {src} (market date {d}).": "{src} बाट {n} मूल्य सेभ भयो (बजार मिति {d})।",
+    "Free end-of-day prices from ShareSansar (MeroLagani as backup). Takes a few seconds.": "ShareSansar बाट निःशुल्क दिनको अन्तिम मूल्य (ब्याकअपमा MeroLagani)। केही सेकेन्ड लाग्छ।",
+    "Try the made-up sample portfolio, import your MeroShare history, or type a trade.": "नमुना (काल्पनिक) पोर्टफोलियो चलाएर हेर्नुहोस्, मेरोसेयर इतिहास आयात गर्नुहोस्, वा कारोबार आफैं लेख्नुहोस्।",
+    "Load sample trades": "नमुना कारोबार लोड गर्नुहोस्",
+    "Import from MeroShare": "मेरोसेयरबाट आयात",
+    "Type a trade": "कारोबार लेख्नुहोस्",
+    "Value, profit/loss, dividends, tax estimate and the risk check appear here as soon as you have trades. This guide then disappears.": "कारोबार थपिनेबित्तिकै मूल्य, नाफा/नोक्सान, लाभांश, कर अनुमान र जोखिम जाँच यहाँ देखिन्छ। त्यसपछि यो निर्देशिका हट्छ।",
+})

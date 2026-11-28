@@ -1,0 +1,113 @@
+"""Render tests (AppTest) for first-run, empty, error and no-API-key states.
+
+Each test runs app.py with one page function called directly, against a temporary database in one of
+three states: empty (first run), trades without any downloaded price, or trades with prices. The Claude
+key lookup is stubbed so the tests behave the same on a laptop that has a key in its environment.
+No network, no API calls.
+"""
+import os
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).parent.parent
+
+
+def _wrapper(tmp_path: Path, key: str | None) -> Path:
+    lines = ["import os, sys", f"APP = r'{(ROOT / 'app.py').as_posix()}'", "sys.path.insert(0, os.path.dirname(APP))",
+             "import nepse",
+             "from nepse import ai",
+             # mark the freshly imported modules as current so app.py does not reload them (and drop the stub)
+             "nepse._source_mtimes = {n: os.path.getmtime(m.__file__) for n, m in list(sys.modules.items())"
+             " if (n == 'nepse' or n.startswith('nepse.')) and getattr(m, '__file__', None)}",
+             f"ai.find_api_key = lambda explicit=None: ({key!r}, 'environment variable') if {key!r} else (None, None)",
+             "src = open(APP, encoding='utf-8').read()",
+             "src = src[:src.rfind('st.navigation(')] + os.environ['UI_PAGE'] + '()' + chr(10)",
+             "exec(compile(src, APP, 'exec'), {'__file__': APP, '__name__': '__main__'})"]
+    wrap = tmp_path / f"wrap_{'key' if key else 'nokey'}.py"
+    wrap.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return wrap
+
+
+@pytest.fixture()
+def make(tmp_path, monkeypatch):
+    """make(state, key=None) -> run(page, **session) ; state in {'empty', 'noprices', 'priced', 'prices_only'}."""
+    from nepse.db import PortfolioDB, utc_now_iso
+
+    def _make(state: str, key: str | None = None):
+        dbp = tmp_path / f"{state}.db"
+        db = PortfolioDB(dbp)
+        db.set_setting("auto_refresh", "0")
+        if state in ("noprices", "priced"):
+            db.add_transaction("2025-01-10", "NABIL", "BUY", 100, 500, 0)
+            db.add_transaction("2025-02-10", "UPPER", "BUY", 50, 200, 0)
+            db.set_sector("NABIL", "Commercial Banks")
+        if state in ("priced", "prices_only"):
+            db.save_snapshot(pd.DataFrame({"symbol": ["NABIL", "UPPER"], "ltp": [600.0, 180.0],
+                                           "prev_close": [590.0, 182.0]}), "test", "2026-11-26", utc_now_iso())
+        monkeypatch.setenv("NEPSE_DB_PATH", str(dbp))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+        wrap = _wrapper(tmp_path, key)
+
+        def run(page: str, lang: str = "en", **session):
+            from streamlit.testing.v1 import AppTest
+            os.environ["UI_PAGE"] = page
+            at = AppTest.from_file(str(wrap), default_timeout=120)
+            at.session_state["auto_refreshed"] = True
+            at.session_state["lang"] = lang
+            for k, v in session.items():
+                at.session_state[k] = v
+            at.run()
+            assert not at.exception, [e.value for e in at.exception]
+            return at
+        return run, db
+    return _make
+
+
+def _btn(at, key):
+    found = [b for b in at.button if b.key == key]
+    return found[0] if found else None
+
+
+def _texts(at) -> str:
+    parts = [m.value for m in at.markdown] + [c.value for c in at.caption] + [h.value for h in at.header]
+    parts += [str(x.value) for kind in ("error", "warning", "info") for x in getattr(at, kind)]
+    return "\n".join(parts)
+
+
+# ------------------------------------------------------------ get started (first run)
+def test_get_started_first_run_marks_prices_as_current_step(make):
+    run, _ = make("empty")
+    at = run("page_dashboard")
+    assert "Get started" in [h.value for h in at.header]
+    assert _btn(at, "gs_refresh").proto.type == "primary"         # step 1 is the one thing to do now
+    assert _btn(at, "gs_sample").proto.type == "secondary"
+    text = _texts(at)
+    assert "0 of 3 done" in text and "Do this now" in text
+    assert not at.metric                                          # no KPI shows Rs. 0 on an empty portfolio
+
+
+def test_get_started_after_prices_moves_to_step_two_and_sample_loads(make):
+    run, db = make("prices_only")
+    at = run("page_dashboard")
+    assert _btn(at, "gs_refresh") is None                         # done: no button, a 'Done' badge instead
+    assert _btn(at, "gs_sample").proto.type == "primary"
+    assert "1 of 3 done" in _texts(at)
+    _btn(at, "gs_sample").click().run()
+    assert not at.exception
+    assert len(db.transactions()) > 0
+    assert "Get started" not in [h.value for h in at.header]      # guide disappears once there are trades
+
+
+def test_get_started_in_nepali(make):
+    run, _ = make("empty")
+    at = run("page_dashboard", lang="ne")
+    assert "सुरु गर्नुहोस्" in [h.value for h in at.header]
+    assert "३ मध्ये ० पूरा" in _texts(at)
+
+
+def test_transactions_opens_import_tab_from_get_started(make):
+    run, _ = make("empty")
+    at = run("page_transactions", tx_open_import=True)
+    assert "tx_open_import" not in at.session_state               # one-shot flag consumed

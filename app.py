@@ -77,6 +77,7 @@ st.set_page_config(page_title="NEPSE Portfolio Insights", page_icon=":material/c
 MODE = st.context.theme.type or "light"
 TK = design.tokens(MODE)
 GAIN, LOSS = TK["gain"], TK["loss"]
+ICONS = design.ICONS
 st.logo(str(APP_DIR / "assets" / f"logo_{'dark' if MODE == 'dark' else 'light'}.svg"), size="large",
         icon_image=str(APP_DIR / "assets" / "icon.svg"))
 # Scoped CSS on public hooks only (`.st-key-<key>` classes of keyed containers): card surfaces for
@@ -89,6 +90,7 @@ body {{ font-variant-numeric: tabular-nums; }}
 [class*="st-key-card_"], [class*="st-key-aipanel_"] {{ background: var(--np-surface); }}
 [class*="st-key-card_"] [class*="st-key-card_"] {{ background: var(--np-surface2); }}
 [class*="st-key-aipanel_"] {{ border-left: 3px solid var(--np-ai) !important; }}
+[class*="st-key-card_stepcurrent_"] {{ border-color: var(--np-accent) !important; }}
 .st-key-appbar {{ border-bottom: 1px solid var(--np-border); padding-bottom: 0.45rem; padding-right: 2.25rem; }}
 [data-testid="stSidebarHeader"] img {{ height: 2.25rem; max-width: 100%; }}
 /* KPI row: 5 across on desktop, 3 + 2 on laptops/tablets, 2 + 2 + 1 (last card full width) on phones */
@@ -533,35 +535,50 @@ def empty_state(title: str, body: str) -> None:
         st.page_link(PAGE_TX, label=T("Go to Transactions"), icon=":material/arrow_forward:")
 
 
-def welcome() -> None:
-    """First-run guide shown on the Dashboard while no transactions exist."""
-    has_prices = not prices.empty
-    with card():
-        st.header(T("Welcome - let's set up your portfolio"), icon=":material/waving_hand:", anchor=False)
-        st.caption(T("Three steps and you'll see your whole portfolio in one place: value, profit, dividends and a risk check."))
-        with st.grid(3, min_column_width=230, gap="medium"):
-            with card(height="stretch"):
-                st.badge(T("Done") if has_prices else T("Step 1"), color="green" if has_prices else "blue",
-                         icon=":material/check:" if has_prices else ":material/looks_one:")
-                st.markdown("**" + T("Download today's prices") + "**")
-                if has_prices:
-                    st.caption(T("{n} prices saved from {src}.").format(n=ui.num(len(prices), "d"),
-                                                                     src=data_info().get("source", "")))
+def _step_head(n: int, state: str, title: str) -> None:
+    """Step number + state badge (words and icon, never colour alone) + step title."""
+    badge = {"done": (T("Done"), "green", ICONS["done"]),
+             "current": (T("Do this now"), "blue", ICONS["next"]),
+             "todo": (T("Next"), "gray", None)}[state]
+    st.badge(T("Step {n}").format(n=ui.num(n, "d")) + " · " + badge[0], color=badge[1], icon=badge[2])
+    st.markdown("**" + title + "**")
+
+
+def get_started() -> None:
+    """First-run guide on the Dashboard while there are no transactions. Each step is marked done /
+    current / to do (insights.onboarding_steps); only the current step's button is primary. The card
+    disappears as soon as a trade exists."""
+    steps = {s["key"]: s["state"] for s in insights.onboarding_steps(not prices.empty, not tx.empty)}
+    done, total = insights.onboarding_progress([{"state": v} for v in steps.values()])
+    kind = lambda key: "primary" if steps[key] == "current" else "secondary"  # noqa: E731
+    with card(key="getstarted"):
+        with card_head(T("Get started"), ":material/rocket_launch:"):
+            st.badge(T("{d} of {n} done").format(d=ui.num(done, "d"), n=ui.num(total, "d")), color="blue")
+        st.caption(T("Three steps to see your whole portfolio in one place: value, profit/loss, dividends and a risk check. Your trades stay on this computer."))
+        with st.grid(3, min_column_width=230, gap="small"):
+            with card(key=f"step{steps['prices']}_prices", height="stretch"):
+                _step_head(1, steps["prices"], T("Download today's prices"))
+                if steps["prices"] == "done":
+                    st.caption(T("{n} prices saved from {src} (market date {d}).").format(
+                        n=ui.num(len(prices), "d"), src=data_info().get("source", ""), d=market_date_text(data_info())))
                 else:
-                    st.caption(T("Free prices from ShareSansar (MeroLagani as backup)."))
-                    if st.button(T("Refresh prices"), icon=":material/refresh:", type="primary", key="w_refresh"):
-                        st.session_state.pop("price_error", None)
-                        refresh_prices()
-                        st.rerun()
-            with card(height="stretch"):
-                st.badge(T("Step 2"), icon=":material/looks_two:")
-                st.markdown("**" + T("Add your trades") + "**")
-                st.caption(T("Import your MeroShare history, type trades in, or try the made-up sample data."))
-                st.page_link(PAGE_TX, label=T("Open Transactions"), icon=":material/arrow_forward:")
-            with card(height="stretch"):
-                st.badge(T("Step 3"), icon=":material/looks_3:")
-                st.markdown("**" + T("Read your dashboard") + "**")
-                st.caption(T("Come back here for value, profit/loss, dividends, tax estimate and the risk check."))
+                    st.caption(T("Free end-of-day prices from ShareSansar (MeroLagani as backup). Takes a few seconds."))
+                    st.button(T("Refresh prices"), icon=ICONS["refresh"], type=kind("prices"), key="gs_refresh",
+                              on_click=_refresh_clicked)
+            with card(key=f"step{steps['trades']}_trades", height="stretch"):
+                _step_head(2, steps["trades"], T("Add your trades"))
+                st.caption(T("Try the made-up sample portfolio, import your MeroShare history, or type a trade."))
+                if SAMPLE_TX.exists() and st.button(T("Load sample trades"), icon=ICONS["sample"], type=kind("trades"),
+                                                    key="gs_sample", help=T("Made-up trades for the demo, marked SAMPLE.")):
+                    _import_csv(pd.read_csv(SAMPLE_TX))
+                with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+                    if st.button(T("Import from MeroShare"), icon=ICONS["import"], type="tertiary", key="gs_import"):
+                        st.session_state["tx_open_import"] = True
+                        st.switch_page(PAGE_TX)
+                    st.page_link(PAGE_TX, label=T("Type a trade"), icon=":material/edit:")
+            with card(key=f"step{steps['dashboard']}_dashboard", height="stretch"):
+                _step_head(3, steps["dashboard"], T("Read your dashboard"))
+                st.caption(T("Value, profit/loss, dividends, tax estimate and the risk check appear here as soon as you have trades. This guide then disappears."))
 
 
 # ============================================================ dashboard
@@ -813,7 +830,7 @@ def _recent_card() -> None:
 def page_dashboard():
     page_header(T("Dashboard"), ":material/dashboard:", T("Your whole portfolio at a glance."))
     if tx.empty:
-        welcome()
+        get_started()
         return
     if valued.empty:
         empty_state(T("You don't hold any shares right now"),
@@ -1069,10 +1086,11 @@ def page_transactions():
     page_header(T("Transactions"), ":material/receipt_long:",
                 T("Record trades, bonus shares and cash dividends. Everything is stored on this computer."),
                 show_prices=False)
-    t_trade, t_div, t_io, t_sec = st.tabs([":material/swap_horiz: " + T("Add trade"),
-                                           ":material/payments: " + T("Record dividend"),
-                                           ":material/upload_file: " + T("Import / export"),
-                                           ":material/category: " + T("Sectors")])
+    tab_labels = [":material/swap_horiz: " + T("Add trade"), ":material/payments: " + T("Record dividend"),
+                  ":material/upload_file: " + T("Import / export"), ":material/category: " + T("Sectors")]
+    # "Import from MeroShare" on the get-started card opens the Import tab directly.
+    t_trade, t_div, t_io, t_sec = st.tabs(
+        tab_labels, default=tab_labels[2] if st.session_state.pop("tx_open_import", False) else None)
     with t_trade, card(key="addtrade"):
         _trade_tab()
         with st.expander(T("Fee calculator"), icon=":material/calculate:"):
