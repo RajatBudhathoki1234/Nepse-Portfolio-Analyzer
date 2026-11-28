@@ -29,65 +29,97 @@ market / AI-key status card.
 
 ## Performance
 
-Measured with Streamlit's AppTest on a copy of a real database (73 transactions, 8 holdings, 18 news
-articles), median of five warm reruns per page, same 13 pages before and after the Nov 27 redesign:
+Measured with Streamlit's AppTest, median of five warm reruns per page, all 13 pages, on a copy of
+`data/portfolio_backup_2026-11-27.db` (85 transactions, 8 symbols, 18 news articles; the 73-transaction
+database used on Nov 27 no longer exists). Because a single run on this laptop varies by up to ±20 %,
+the old code (commit `83a83d5`) and the new code were run **interleaved, three rounds each**, and each
+page's median across the rounds is summed. Two harnesses: the one used for the Nov 27 figures (it
+recompiles `app.py` on every rerun) and one that compiles it once, as a running Streamlit server does.
 
-| | Before | After |
+| | Before (Nov 27 redesign) | After (Nov 28 front-end pass) |
 |---|---|---|
-| SQL statements per rerun (all 13 pages) | 61 | 54 |
-| Risk & rebalancing script time | 293 ms | 176 ms |
-| Price history SQL statements | 13 | 6 |
-| Script time per rerun (all 13 pages) | 1,528 ms | 1,474 ms (the dashboard now draws more: +21 ms) |
+| SQL statements per rerun (all 13 pages) | 54 | **54** |
+| Script time, README harness (recompiles app.py) | 1,551.5 ms | 1,589.6 ms (+2.5 %, within noise; compiling the longer app.py costs ~8 ms per page in this harness only: 47.8 → 55.7 ms) |
+| Script time, script compiled once (as a server) | 775.8 ms | **763.9 ms** (−1.5 %) |
+| Claude calls on load / navigation / theme change / refresh | 0 | 0 |
 
-What changed in the redesign: the three rebalancing strategies are cached on (holdings, limits, cash);
-Price history finds symbols with saved history from the cached closes instead of one query per holding.
-Earlier work (still in place): portfolio state and saved daily closes are cached until the database
-changes (`PortfolioDB.data_version()` + connection identity as the cache key); price-freshness lookups
-run once per rerun; saved news results are read in one query; the "what is sent to Claude" payload is
-built only while its expander is open; the automatic price download on app start runs only when prices
-could have changed. No page calls Claude on navigation, theme change or refresh - only on a button press.
+The same harness gave 54 SQL statements and 1,474 ms on Nov 27 on a different database and day; times
+are only comparable within one measurement session. What kept the budget while adding onboarding,
+empty/error states and AI notes: download files (portfolio report, risk report, CSV exports) are now
+built only when their button is clicked (`st.download_button` with a callable); the app-bar glossary is
+one Markdown block instead of 13 elements; the dashboard computes its KPI figures and risk check once
+for the header sentence and the cards.
+
+Earlier work (still in place): the three rebalancing strategies are cached on (holdings, limits, cash);
+portfolio state and saved daily closes are cached until the database changes
+(`PortfolioDB.data_version()` + connection identity as the cache key); price-freshness lookups run once
+per rerun; saved news results are read in one query; the "what is sent to Claude" payload is built only
+while its expander is open; the automatic price download on app start runs only when prices could have
+changed. No page calls Claude on navigation, theme change or refresh - only on a button press.
 
 ## Accessibility
 
-Checked in headless Chrome with a small set of checks run on every page (images without alt text,
-unnamed buttons/links, unlabelled fields, heading order, text contrast on computed colours).
-Fixed: every page skipped from `h1` to `h3` (now `h1` -> `h2`); low-contrast text in the JSON
-payload viewer (now a code block using the theme's code colours). Remaining items are Streamlit
-internals: hidden native date inputs without labels, and controls inside collapsed expanders.
-Charts carry `alt` text; gains and losses always have a +/- sign or arrow, never colour alone.
-Measured contrast: dark accent #38BDF8 is 8.8:1 on the background and 8.0:1 on cards; secondary text
-#94A3B8 is 6.7:1 on cards; the light accent #0369A1 is 5.9:1 on white. Dark-mode primary buttons use
-dark text on the accent (8.8:1) instead of Streamlit's white text (2.1:1). Keyboard focus has a visible
-2 px accent ring, and animations are switched off for viewers who ask for reduced motion. Segmented
-controls wrap on phones instead of being clipped. A full axe-core audit was not run.
+Checked in headless Chrome (DevTools protocol) on every page at 1440×900, 768×1024 and 390×844, dark
+and light, plus first-run / no-price / no-key states and the Nepali interface (154 captures of the new code, 140 of the old): images
+without `alt`, charts without a name, unnamed buttons/links, unlabelled fields, heading order, WCAG
+contrast of every visible text node against its computed background, horizontal overflow, tap targets
+under 24 px on phones.
+
+- **Result after this pass:** 0 images without `alt`, 0 charts without a name, 0 unnamed buttons/links, 0 heading-order skips, **0 low-contrast text nodes (was 6)**, no horizontal page overflow at 1440, 768 or 390 px (English and Nepali), no exceptions.
+- **Fixed on Nov 28 (measured):** light-mode secondary text `#64748B` was 4.43:1 on the page background →
+  `#5F6E84` (≥ 4.73:1 on every light surface); risk-meter labels used the faint token (2.39:1 light,
+  3.96:1 dark) → muted token; News source chips were white on sky blue in dark mode (2.14:1) → pills;
+  four `####` section titles on Financial statements (h1 → h4 skip) → h2. `tests/test_frontend.py`
+  now fails if any text token drops below 4.5:1 on any surface in either mode.
+- **Remaining (Streamlit internals, not fixable with public hooks):** the hidden native `<input>` inside each date picker has no label (36 hits in 78 captures; the visible picker is labelled); some Streamlit controls are under 24 px on phones - tooltip ? icons (14×14), the password field's eye button (28×14), multiselect clear buttons, the tab scroll arrow (88 hits, was 96); inline text links such as *Open* in the news card are 36×17, which WCAG 2.5.8 exempts for links inside text.
+- Every chart has `alt` text; tables and data editors have `alt` names. Gains and losses carry a +/− sign
+  and, in tables, ▲/▼ - never colour alone; the dashboard sentence says "up" / "down" in words.
+- Dark-mode primary buttons use dark text on the accent (8.8:1). Keyboard focus has a visible 2 px
+  accent ring, and animations are switched off for viewers who ask for reduced motion.
+- A full axe-core audit was not run (the download is blocked in this environment); the checks above are
+  a custom subset.
 
 ## Design system
 
 - **Theme** (`.streamlit/config.toml`): dark appearance (background #0B1120, sidebar #0F172A, surfaces
   #111C2E / #172337, borders #263449, accent #38BDF8, gain #34D399, loss #F87171, warning #FBBF24) and
-  a light one (background #F5F7FA, white surfaces, accent #0369A1, gain #047857, loss #B91C1C). Inter
-  for text with tabular figures for numbers; 26 px page titles, 16 px card titles, 24 px KPI values.
-  Switch with the ⋮ menu → System / Light / Dark. The Deploy toolbar is hidden (`toolbarMode = "minimal"`).
-- **`nepse/design.py`** (pure Python, tested): the same tokens for code (gain/loss/status colours, card
-  surfaces, categorical chart palette), one chart style applied to every Plotly chart, the compact risk
-  meter (replaces the large gauge), time-range buttons and the splitter that lays out AI answers.
-- **Components in `app.py`:** `card()` (one bordered surface for every panel), `kpi()` (metric on a card),
-  `card_head()` (card title with actions on the right), `page_header()` (the app bar), `seg()`
-  (segmented control that wraps), `risk_score_block()` (score + level + meter).
-- **Gains and losses are never colour-only:** every value carries a +/− sign or an arrow.
-- **Three kinds of content look different:** Python figures carry a *Computed from your data* badge; AI
-  text sits in a panel with a violet rule and an *AI interpretation* badge; figures read from a PDF are
-  marked ✅ / ⚠️ by the page check.
-- **Responsive:** `st.grid` with minimum column widths and `st.columns` that stack on phones. Checked in
-  headless Chrome at 1920×1080, 1440×900, 1280×800, 768×1024 and 390×844 (no horizontal page overflow).
+  a light one (background #F5F7FA, white surfaces, accent #0369A1, gain #047857, loss #B91C1C, secondary
+  text #5F6E84). Inter for text with tabular figures for numbers; 26 px page titles, 16 px card titles,
+  24 px KPI values. Switch with the ⋮ menu → System / Light / Dark. The Deploy toolbar is hidden.
+- **`nepse/design.py`** (pure Python, tested): colour tokens per mode, `ICONS` (one Material icon per
+  idea: refresh, download, AI, computed, key, lock, error, …), size tokens (`DATE_COL_PX`,
+  `TEXT_NUMBER_COL_PX`, `KPI_MIN_PX`, chart heights), `trend_arrow` / `with_arrow`, `contrast_ratio`,
+  one chart style for every Plotly chart, the compact risk meter, time-range buttons, the AI-answer
+  splitter and `split_advisor_reply`.
+- **`nepse/insights.py`** (pure Python, tested) for UI wording that depends on data:
+  `onboarding_steps` (done / current / next), `dashboard_status` (the header sentence),
+  `ai_error_kind` + `AI_ERROR_HINTS` (Claude errors in plain words).
+- **Components in `app.py`:** `card()`, `kpi()`, `kpi_row()` (responsive KPI grid), `card_head()`
+  (every card title, h2), `page_header()` (the app bar; on the Dashboard it shows the status sentence),
+  `seg()`, `risk_score_block()`, `empty_state()` (icon, title, why, **one** primary next step),
+  `get_started()`, `prices_missing()`, `ai_off_notice()`, `ai_send_note()` ("nothing is sent to Claude
+  until you press …"), `content_legend()`, `ai_error()`, `disclaimer()`, `styled_table()` + `table()`
+  (Nepali digit grouping, "—" for missing values, ▲/▼, right-aligned numbers).
+- **Button hierarchy:** one primary button per section - the current onboarding step, the empty state's
+  next step, the AI action, the download; everything else secondary or tertiary.
+- **Never a guessed number:** a holding without a downloaded price shows "—"; with no price at all the
+  dashboard says so and offers *Refresh prices* instead of showing Rs. 0.
+- **Three kinds of content look different:** Python figures carry *Computed from your data*; AI text sits
+  in a violet-ruled panel with *AI interpretation*; in the advisor, figures Claude quotes are labelled
+  *From your data* (quoted, not verified) and its reading *AI interpretation*; PDF figures are marked
+  ✅ / ⚠️ by the page check.
+- **Responsive:** KPI strips are one CSS grid (5 across at 1440, 3 + 2 at 768, 2 per row on phones);
+  the static page description is hidden below 640 px. Checked at 1440×900, 768×1024 and 390×844: no
+  horizontal page overflow.
 - **Custom CSS** is one small block on public `.st-key-*` hooks (card surfaces, app-bar rule, AI-panel
-  rule), plus the main-container side padding, focus ring, reduced motion and dark-mode button text.
+  rule, current onboarding step, KPI grids, phone description), plus side padding, focus ring, reduced
+  motion and dark-mode button text. Colours and sizes come from `design.py` / `config.toml`.
 
 ## Features
 
 | Page | What it does |
 |---|---|
-| **Dashboard** | Row 1: five KPI cards - portfolio value (vs cost), invested, total P/L, total return (total P/L ÷ everything paid for shares bought), today's change; sparklines only from saved daily closes. Row 2: performance chart (value vs cost over time with 1M–All ranges, or P/L by holding when no daily history is saved) beside a compact risk card (score, meter, largest stock, top sector, effective holdings, top rule-based flags). Row 3: allocation donut, sector bars, leaders and laggards. Row 4: key insights (plus a preview of your last AI insight - no new API call), saved news with saved sentiment, recent transactions. At 1440×900 the header, KPIs, chart and risk card fit without scrolling. |
+| **Dashboard** | Header: one computed sentence ("You're up Rs. 8,379 overall (+3.82%). 5 risk flag(s) to look at."). First run: a three-step get-started card. Without any downloaded price, values show "—" with a *Refresh prices* banner - never Rs. 0. Row 1: five KPI cards - portfolio value (vs cost), invested, total P/L, total return (total P/L ÷ everything paid for shares bought), today's change; sparklines only from saved daily closes. Row 2: performance chart (value vs cost over time with 1M–All ranges, or P/L by holding when no daily history is saved) beside a compact risk card (score, meter, largest stock, top sector, effective holdings, top rule-based flags). Row 3: allocation donut, sector bars, leaders and laggards. Row 4: key insights (plus a preview of your last AI insight - no new API call), saved news with saved sentiment, recent transactions. At 1440×900 the header, KPIs, chart and risk card fit without scrolling. |
 | **Transactions** | Add BUY / SELL / BONUS trades with fees, record cash dividends, delete, import/export CSV, load sample data, set sectors. Blocks sales of shares you don't hold. |
 | **Holdings & P/L** | Per-holding units, average cost, LTP, value, unrealized P/L, dividends, weight; realized P/L per sale; dividends per stock |
 | **Price History** | Zoomable daily candlestick chart with 1M/3M/6M/1Y/All range buttons with 20/50-day averages, volume, your own buy/sell points, return, volatility and max drawdown; whole-portfolio volatility and drawdown |
@@ -197,9 +229,10 @@ restart. (Before this fix, a running app could fail with `AttributeError: 'Portf
 attribute ...`.)
 
 Your browser opens at <http://localhost:8501>. Then:
-1. Click **Refresh prices** at the top of the page.
-2. Go to **Transactions** → *Import / export* tab → **Load sample transactions** (made-up trades), or add your own.
-3. Open **Dashboard**, **Price history** (click *Download history*) and **AI insights**.
+1. On an empty portfolio the Dashboard shows a three-step **Get started** card: click **Refresh prices**
+   (step 1), then **Load sample trades** (made-up trades) or **Import from MeroShare** (opens the
+   *Import / export* tab), or type a trade. The card disappears once you have trades.
+2. Open **Dashboard**, **Price history** (click *Download history*) and **AI insights**.
 
 The app has a dark (default look) and a light theme: switch in the ⋮ menu → *System / Light / Dark*.
 
@@ -211,8 +244,11 @@ On macOS or Linux, use `source .venv/bin/activate` and `export ANTHROPIC_API_KEY
 python -m pytest -q
 ```
 
-129 tests (FIFO and fee/tax maths against hand-calculated examples, oversell protection, missing
-prices, both price parsers, risk rules, AI-output validation, every page rendering, Nepali text).
+191 tests (FIFO and fee/tax maths against hand-calculated examples, oversell protection, missing
+prices, both price parsers, risk rules, AI-output validation, every page rendering, Nepali text, and -
+since Nov 28 - the front-end helpers, AA contrast of every text token, and render tests for every
+first-run, empty, error, no-price and no-API-key state). Front-end audit, plan and before/after
+screenshots: **[docs/frontend-audit.md](docs/frontend-audit.md)**.
 Results, manual calculation checks and failure-mode checks: **[VERIFICATION.md](VERIFICATION.md)**.
 How it fits together: **[ARCHITECTURE.md](ARCHITECTURE.md)**. Live demo with an isolated sample
 portfolio (`python scripts/make_demo_db.py`): **[DEMO_GUIDE.md](DEMO_GUIDE.md)**.

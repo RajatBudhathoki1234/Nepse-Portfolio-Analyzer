@@ -89,5 +89,60 @@ and adds tests for new helpers / states.
 
 ## Measured results
 
-Filled in after the implementation, from the same capture scripts run on the old and new code (see
-the end of this file and README → *Performance* / *Accessibility*).
+Old code `83a83d5`, new code `5e0fdc7` / `62ec5bf`, each served from a frozen `git archive` copy.
+
+### Plan status
+
+| Step | Status | Commit |
+|---|---|---|
+| 1 Helpers + contrast fix | done | `b451a80` |
+| 2 Get-started card | done | `3479b14` |
+| 3 "—" instead of Rs. 0 | done (dashboard, Holdings); three more places found in the after-screenshots and fixed | `1a0dc4f`, `62ec5bf` |
+| 4 Shared empty state | done (10 pages) | `7ffedcc` |
+| 5 Plain-language errors | done (price refresh + 10 Claude call sites) | `6f5426b` |
+| 6 AI pages | done | `be56fb7` |
+| 7 Tables | done; also found that the grid ignores the Styler's `na_rep` (missing cells read "None") | `cd34c85` |
+| 8 Dashboard status line | done | `57c43b5` |
+| 9 Phones | done | `18e16a2` |
+| 10 Consistency + small fixes | done; News sources became pills (chips measured 2.14:1) | `d9f699a` |
+| - Performance budget | added after the first re-measurement: download files built on click, one glossary block | `5e0fdc7` |
+| 11 Docs | done | this commit |
+
+### Accessibility and layout (headless Chrome, same checks before and after)
+
+| | Before (140 captures) | After (154 captures) |
+|---|---|---|
+| Images without alt / charts without a name / unnamed controls / heading skips | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Low-contrast text nodes | 6 | **0** |
+| Unlabelled fields (Streamlit's hidden native date input) | 36 in 78 main captures | 36 (unchanged, internal) |
+| Tap targets < 24 px on phones (all Streamlit internals or inline text links) | 96 | 88 |
+| Horizontal page overflow (1440 / 768 / 390, English and Nepali) | none | none |
+| Dashboard 1440×900: chart and risk card end at | y = 672 | y = 675 (above the 900 px fold) |
+| Holdings height at 390 px | 1,711 px | 1,465 px |
+
+### Performance (AppTest, median of 5 warm reruns, 13 pages, 3 interleaved rounds)
+
+| | Before | After |
+|---|---|---|
+| SQL statements per rerun | 54 | 54 |
+| Script time, README harness | 1,551.5 ms | 1,589.6 ms (+2.5 %, within noise; harness recompiles the longer app.py) |
+| Script time, compiled once (as a server) | 775.8 ms | 763.9 ms |
+
+### Before / after screenshots
+
+`docs/frontend-screenshots/` (left = before, right = after):
+01 first run · 02 trades without prices · 03 dashboard with data · 04 Holdings on a phone · 05
+Transactions table · 06 AI insights without a key · 07 AI advisor without a key · 08 Price history
+without saved history · 09 empty Watchlist · 10 first-run Holdings on a phone · 11 Risk & rebalancing ·
+12 News on a phone · 13 Financial statements without a key.
+
+### Not fixed (and why)
+
+- `/dashboard` "Page not found" and real links from tooltips to the glossary - both need a 14th page.
+- Risk-flag sentences come from `risk.py` in English only, so they stay English in the Nepali UI;
+  translating them means changing the rule module's output (out of scope for a UI-only pass).
+- Streamlit internals listed above (date-input hidden field, small built-in icons), and the
+  multiselect chips' white-on-accent text in dark mode where a multiselect still has chips selected
+  (News filters; only after the viewer picks a filter). Fixing them needs CSS on internal class names,
+  which the brief rules out.
+- A full axe-core audit and a test on a real phone / screen reader were not done.

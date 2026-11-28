@@ -85,6 +85,6 @@ Old databases are upgraded in place: missing tables are created on open, existin
 
 ## Testing and demo
 
-`tests/` (129 tests, see VERIFICATION.md). `scripts/make_demo_db.py` builds an isolated
+`tests/` (191 tests, see VERIFICATION.md). `scripts/make_demo_db.py` builds an isolated
 `data/demo.db` from the sample trades plus previously downloaded market data; run it with
 `NEPSE_DB_PATH=data/demo.db`.

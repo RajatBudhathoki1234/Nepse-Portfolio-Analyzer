@@ -40,3 +40,51 @@ Two or three lines per session: what I asked, what went wrong, what I changed.
 
 - Layout refinements: KPI row is a CSS grid on the keyed container (5 across down to ~1100 px, 3+2 below, 2+2+1 with a full-width last card on phones; values scale 18-24 px so nothing clips); Streamlit's top bar made transparent/click-through (buttons still clickable - hit-tested) so the app bar sits ~60 px higher, with extra clearance only while the sidebar is collapsed; sidebar 240 px; theme-matched logos (assets/logo_dark.svg / logo_light.svg) with larger text. Checked at 1440, 1280, 768, 390; 102 UI/core/integration tests pass.
 - Final audit: 129 tests pass in the working copy and in a fresh copy (no data/, no key). Sample portfolio recomputed by hand (NABIL 77,340 / 483.375, UPPER +1,110, CGT 83.25, invested 211,425, return 3.82%) - app matches. Offline and bad-key runs: 0 exceptions, errors shown. Found and fixed: `Files PDF and CSV/` (real MeroShare history) was not git-ignored. Added scripts/make_demo_db.py (isolated demo DB, no own data), VERIFICATION.md, ARCHITECTURE.md, DEMO_GUIDE.md. Not done: clean pip install in a new venv, axe-core audit.
+
+
+## Nov 28 - front-end pass (audit → plan → 14 small commits → re-measure)
+- Brief: make every page answer "How am I doing? / What should I look at? / What can I do here?" in five
+  seconds, without touching calculations, schema, data sources or AI behaviour, and without making the
+  performance budget (54 SQL / ~1.47 s) worse. Full audit and ranked plan: `docs/frontend-audit.md`.
+- How I looked: no Playwright/Selenium on this laptop, so I drove the installed Chrome over the DevTools
+  protocol from a scratch script (`websockets`): 13 pages × 1440/768/390 px × dark/light, plus first-run,
+  no-price and no-API-key states and the Nepali UI. The same script ran in-browser checks (alt text,
+  unnamed controls, unlabelled fields, heading order, WCAG contrast of every text node, overflow, tap
+  targets). Old and new code were served from frozen `git archive` copies so the "before" set stayed
+  clean while I edited.
+- Biggest findings: (1) trades without any downloaded price showed **Portfolio value Rs. 0** and
+  "Unrealized Rs. 0" - unknown values shown as zero, against our own "never guess" rule; (2) the
+  first-run guide sent people to Transactions where the sample data / MeroShare import hid in the 3rd tab;
+  (3) empty states were bare captions; (4) with no API key most AI buttons failed only after the click;
+  (5) tables printed a faint "None" for missing cells and clipped dates by one character;
+  (6) light secondary text was 4.43:1 (needs 4.5:1), meter labels 2.39:1, news chips 2.14:1.
+- Built (each a commit, each with tests): tested helpers in `design.py` / `insights.py`
+  (onboarding steps, status sentence, Claude-error classifier, arrows, contrast ratio, advisor-reply
+  splitter); get-started card with done/current/next and one primary button; "—" + *Refresh prices* banner
+  instead of Rs. 0; one `empty_state()` with one next step on 10 pages; errors in plain words with
+  *Try again* / *Open Settings* and raw text on request; AI pages: no-key card, disabled AI buttons,
+  "Nothing is sent to Claude until you press …", content legend, advisor answers split into quoted data vs
+  interpretation; tables with "—", ▲/▼ and fixed date widths, holdings largest-first; a computed header
+  sentence on the dashboard; responsive KPI grid (2 per row on phones); 21 card titles → `card_head()`.
+- Decisions worth noting: the advisor's "From your data" block is labelled *quoted*, not *verified* -
+  Claude copied those figures, Python did not check them. Streamlit's grid ignores the Styler's `na_rep`,
+  so a column with gaps is sent as display text ("—") and right-aligned; columns without gaps stay numeric
+  so sorting still works. `/dashboard` "Page not found" and real glossary links were skipped (both would
+  need a 14th page).
+- Found only in the after-screenshots: AI insights, the advisor and Reports still showed the unknown
+  portfolio value as Rs. 0 without prices - fixed with a render test (`62ec5bf`).
+- Bugs I caused and caught: renaming `trades_card.dataframe` to `table()` moved the trades table out of its
+  card (seen in a screenshot, fixed); escaped `\n` in shell heredocs turned into real newlines twice
+  (switched to writing edit scripts as files); the capture script died when Chrome dropped the DevTools
+  socket after 59 shots (added restart-and-retry, resumable report); stopping a background job left its
+  bash script alive, so two capture runs fought over the same ports - found by a 'no app bar' check, all
+  stray processes killed and the after-set re-taken in one clean run.
+- Performance: first "after" measurement looked +17 % slower. Profiling showed app code itself nearly
+  unchanged; half the gap was the test harness recompiling the longer app.py on every rerun (47.8 →
+  55.7 ms), the rest ~4 ms/page of new elements. Recovered it by building download files only on click
+  (`st.download_button` with a callable) and rendering the glossary popover as one block. Single runs varied
+  ±20 % on this laptop, so the final comparison is 3 interleaved rounds: SQL 54 → 54; 775.8 → 763.9 ms
+  with the script compiled once; 1,551.5 → 1,589.6 ms with the README harness (within noise).
+- Tests: 129 → 191 (all pass, also in a fresh `git archive` copy). New: `tests/test_frontend.py` (helpers, AA contrast for every text token,
+  no Markdown headings) and `tests/test_frontend_ui.py` (AppTest render tests for every new first-run,
+  empty, error, no-key and no-price state, with the Claude key lookup stubbed - no network).

@@ -4,6 +4,39 @@ Final audit, 27 Nov 2026. Every result below was produced by a command run on th
 Windows 11, Python 3.12, Streamlit 1.67.0, pandas 2.3.3, plotly 7.2.0, anthropic 2.14.0. Nothing
 here is estimated; where something was not checked it says so.
 
+## 0. Front-end pass, 28 Nov 2026 (UI only)
+
+Same machine and versions as below. Old code = commit `83a83d5`, new code = `5e0fdc7` (performance,
+main screenshots) and `62ec5bf` (one display fix for the no-price state; render-identical otherwise).
+Both were served from frozen `git archive` copies. Audit, plan and before/after images:
+`docs/frontend-audit.md`, `docs/frontend-screenshots/`.
+
+| Check | Before | After |
+|---|---|---|
+| Automated tests | 129 passed | **191 passed** (working copy and a fresh `git archive` copy without `data/` or secrets) |
+| SQL statements per rerun, 13 pages (AppTest) | 54 | **54** |
+| Script time, README harness (recompiles app.py each rerun), median of 5 warm reruns, 3 interleaved rounds | 1,551.5 ms | 1,589.6 ms (+2.5 %, within the ±20 % run-to-run spread; compile of the longer file 47.8 → 55.7 ms) |
+| Script time, script compiled once (as a server) | 775.8 ms | **763.9 ms** |
+| Claude calls on page load / navigation / theme change / refresh | 0 | 0 (every new AI note says nothing is sent until a button is pressed) |
+| Screenshots (headless Chrome 158) | 140 | 154 (13 pages × 1440×900 / 768×1024 / 390×844 × dark / light; first-run, no-price and no-key states; Nepali) |
+| Images without alt / charts without a name / unnamed controls | 0 / 0 / 0 | 0 / 0 / 0 |
+| Heading-order skips | 0 rendered (4 latent `####` on Statements after an upload) | 0 (the `####` titles are h2 now; a test forbids Markdown headings) |
+| Low-contrast text nodes (WCAG, computed colours) | 6 (News source chips 2.14:1) | **0** |
+| Text-token contrast (Python, both modes, all surfaces) | light secondary 4.43:1, meter labels 2.39:1 / 3.96:1 | ≥ 4.73:1 for every token (locked by a test) |
+| Horizontal page overflow at 1440 / 768 / 390 (also Nepali) | none | none |
+| Dashboard above the fold at 1440×900 (KPIs / chart + risk card end at) | y = 190 / 672 | y = 193 / 675 (header sentence added) |
+| Holdings page height on a 390 px phone | 1,711 px | 1,465 px (table starts on the first screen) |
+| Unknown values shown as Rs. 0 with no downloaded price | dashboard ×3, Holdings ×2, AI insights, advisor, Reports | none ("—" + a *Refresh prices* banner) |
+
+Remaining automated findings are Streamlit internals: the hidden native input inside each date picker
+(no label; the visible picker is labelled) and controls under 24 px on phones (tooltip icons 14×14, the
+password eye 28×14, multiselect clear buttons, tab scroll arrow). Not checked: a full axe-core audit,
+screen-reader testing on a real device, a real phone.
+
+How to repeat: the capture, accessibility and performance scripts were scratch files (Chrome over the
+DevTools protocol with `websockets`; AppTest with a SQLite trace callback). They are described in
+`docs/frontend-audit.md` → *Measured results*.
+
 ## 1. Automated tests
 
 ```powershell
@@ -12,8 +45,8 @@ python -m pytest -q
 
 | Run | Result |
 |---|---|
-| Working copy | **129 passed** (≈11 s) |
-| Fresh copy (only git-tracked files + the two new logo files, no `data/` folder, no API key) | **129 passed** |
+| Working copy | **191 passed** (≈25 s; 129 on 27 Nov) |
+| Fresh copy (`git archive` of the current commit, no `data/` folder, no API key) | **191 passed** (28 Nov) |
 
 | File | Tests | Covers |
 |---|---|---|
@@ -21,6 +54,8 @@ python -m pytest -q
 | `tests/test_design.py` | 10 | design tokens, risk bands, gauge/meter, AI-section splitter, trading-session schedule, report contains only computed figures |
 | `tests/test_integration.py` | 6 | every `db.*` / `nepse.*` call in `app.py` exists with a matching signature; old databases upgrade without data loss; stale-module reload; duplicate news never re-sent to Claude |
 | `tests/test_ui_flows.py` | 4 (16 with parameters) | every page renders without an exception (AppTest), dashboard numbers + cache refresh after a write, scenario preset, settings persistence |
+| `tests/test_frontend.py` | 14 (29 with parameters) | onboarding steps, dashboard status sentence (hand-checked +3.82 %), Claude-error classifier, arrows, WCAG contrast of every text token in both modes, advisor-reply splitter, no Markdown headings |
+| `tests/test_frontend_ui.py` | 20 (33 with parameters) | AppTest render tests: get-started card (states, sample load, Nepali, Import tab), "—" not Rs. 0 without prices, every empty state's one primary action, refresh-failure and Claude-error states (401 stubbed, no network), no-key AI pages, advisor split, tables ("—", largest first), header sentence (+15.00 % hand check) |
 
 Tests never reach the real Claude API (`ANTHROPIC_API_KEY` is blanked; AI tests use fake clients).
 
@@ -118,7 +153,7 @@ several in light; no horizontal page overflow at any size. Header buttons hit-te
 ## 9. How to repeat this verification
 
 ```powershell
-python -m pytest -q                                   # 129 tests
+python -m pytest -q                                   # 191 tests
 python scripts/make_demo_db.py                        # isolated demo database
 $env:NEPSE_DB_PATH = "data/demo.db"; streamlit run app.py
 ```
