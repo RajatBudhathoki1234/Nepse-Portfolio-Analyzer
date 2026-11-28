@@ -267,6 +267,18 @@ def show_payload(payload: dict, title: str, key: str) -> None:
             st.code(json.dumps(payload, indent=2, ensure_ascii=False, default=str), language="json", height=420)
 
 
+def ai_error(e: Exception, key: str) -> None:
+    """A Claude failure in plain words (insights.ai_error_kind), what to do next, and the raw message only
+    on request. Nothing is saved when a call fails."""
+    kind = insights.ai_error_kind(str(e))
+    st.error(T(insights.AI_ERROR_HINTS[kind]), title=T("Claude couldn't answer"), icon=ICONS["error"])
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        if kind in ("no_key", "auth", "credit"):
+            st.page_link(PAGE_SET, label=T("Open Settings"), icon=ICONS["settings"])
+        with st.popover(T("Technical details"), type="tertiary", icon=ICONS["info"], key=f"aierr_{key}"):
+            st.code(str(e)[:800], language=None, wrap_lines=True)
+
+
 def verified_badge() -> None:
     st.badge(T("Computed from your data"), icon=":material/verified:", color="green")
 
@@ -523,8 +535,15 @@ def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True) 
             else:
                 st.caption(T("Values show cost only. Use **Refresh prices** to download today's prices."), width="content")
     if st.session_state.get("price_error"):
-        st.error(st.session_state["price_error"][:400], title=T("Refresh failed - showing last saved prices"),
-                 icon=":material/error:")
+        if "source" in d:
+            body = T("Your last saved prices (market date {md}) are still shown; nothing was changed. This is usually a short problem with the price website or your internet connection.").format(md=market_date_text(d))
+        else:
+            body = T("No prices are saved yet, so values show \"—\" until a download works. This is usually a short problem with the price website or your internet connection.")
+        st.error(body, title=T("Couldn't download new prices"), icon=ICONS["error"])
+        with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+            st.button(T("Try again"), icon=ICONS["refresh"], type="primary", key="hdr_retry", on_click=_refresh_clicked)
+            with st.popover(T("Technical details"), type="tertiary", icon=ICONS["info"], key="price_err_details"):
+                st.code(st.session_state["price_error"][:800], language=None, wrap_lines=True)
     if res.errors:
         st.error("\n".join(f"- {e}" for e in res.errors), title=T("Check your transactions"),
                  icon=":material/error:")
@@ -1694,7 +1713,7 @@ def page_ai():
             with st.spinner(T("Asking Claude...")):
                 st.session_state["ai_text"] = ai.generate_insights(payload, API_KEY, model, language)
         except ai.AIUnavailable as e:
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e0")
     if st.session_state.get("ai_text"):
         ai_panel(st.session_state["ai_text"], T("Portfolio analysis"), "insights")
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p1")
@@ -1750,7 +1769,7 @@ def page_advisor():
                 msgs.append({"role": "assistant", "content": text})
             except ai.AIUnavailable as e:
                 msgs.pop()
-                st.error(str(e), icon=":material/error:")
+                ai_error(e, "e1")
     st.caption(T("**From your data** = figures calculated by this app. **Interpretation** = Claude's opinion. Educational analysis, not investment advice."))
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p2")
 
@@ -1828,7 +1847,7 @@ def page_statements():
                 raw = statements.extract(_subset_pdf(data, tuple(pages)), API_KEY, model)
             db.save_cached(key, raw)
         except ai.AIUnavailable as e:
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e2")
             return
     else:
         st.caption(":material/database: " + T("Saved result for this file and pages loaded. No new API cost."))
@@ -1880,7 +1899,7 @@ def page_statements():
                 summary_text = statements.summarize(payload, API_KEY, model, lang)
             db.save_cached(skey, summary_text)
         except ai.AIUnavailable as e:
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e3")
     if summary_text:
         ai_panel(summary_text, T("Executive summary"), "statement",
                  T("Written by Claude from the figures extracted above. Check each figure against its cited page."))
@@ -1905,7 +1924,7 @@ def page_statements():
             msgs.append({"role": "assistant", "content": text, "pages": cited})
         except ai.AIUnavailable as e:
             msgs.pop()
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e4")
         st.rerun()
     show_payload(payload, T("Exactly what is sent to Claude for the summary (computed numbers only)"), "stmt")
 
@@ -1959,7 +1978,7 @@ def page_scenario():
                 st.session_state.pop("sc_editor", None)
                 _sc_reset()
             except ai.AIUnavailable as e:
-                st.error(str(e), icon=":material/error:")
+                ai_error(e, "e5")
         out = st.session_state.get("sc_parse")
         if out and out["unmatched"]:
             st.warning(T("Not in your priced holdings, so ignored: {x}").format(x=", ".join(out["unmatched"])),
@@ -2036,7 +2055,7 @@ def page_scenario():
                 st.session_state["sc_explain"] = scenario.explain_scenario(
                     payload, API_KEY, model, "Nepali" if ui.ne else "English")
         except ai.AIUnavailable as e:
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e6")
     if st.session_state.get("sc_explain"):
         ai_panel(st.session_state["sc_explain"], T("What this scenario means"), "scenario",
                  T("Hypothetical scenario you chose, not a forecast. Written by Claude from the computed figures above."))
@@ -2214,7 +2233,7 @@ def page_rebalance():
                 st.session_state["rb_explain"] = rebalance.explain(payload, API_KEY, model,
                                                                    "Nepali" if ui.ne else "English")
         except ai.AIUnavailable as e:
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e7")
     if st.session_state.get("rb_explain"):
         ai_panel(st.session_state["rb_explain"], T("Strategy explanation"), "rebalance")
     report = rebalance.report_markdown(profile, score, assessment, comparison, strat, data_info(), excluded,
@@ -2328,7 +2347,7 @@ def _page_news():
                                                                  e=ui.num(len(stats["errors"]), "d")))
                 st.session_state["news_errors"] = stats["errors"]
             except ai.AIUnavailable as e:
-                st.error(str(e), icon=":material/error:")
+                ai_error(e, "e8")
             else:
                 st.rerun()
     for e in st.session_state.get("news_errors", []):
@@ -2453,7 +2472,7 @@ def _page_news():
                 text, _ = news.daily_summary(payload, db.get_cached, db.save_cached, API_KEY, model, language)
             ai_panel(text, T("Daily market sentiment summary"), "newsday")
         except (ai.AIUnavailable, news.NewsError) as e:
-            st.error(str(e), icon=":material/error:")
+            ai_error(e, "e9")
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p5")
 
 

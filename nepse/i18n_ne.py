@@ -865,3 +865,14 @@ NE.update({
     "Download daily prices from MeroLagani to see the chart, your own buys and sells, and the period statistics. Nothing is estimated.": "चार्ट, तपाईंका खरिद-बिक्री र अवधिको तथ्याङ्क हेर्न MeroLagani बाट दैनिक मूल्य डाउनलोड गर्नुहोस्। केही पनि अनुमान गरिँदैन।",
     "Not enough saved history yet. Download it with the button above - it needs daily prices for your holdings; nothing is estimated.": "अहिलेसम्म पर्याप्त इतिहास सेभ भएको छैन। माथिको बटनबाट डाउनलोड गर्नुहोस् - यसलाई होल्डिङको दैनिक मूल्य चाहिन्छ; केही पनि अनुमान गरिँदैन।",
 })
+
+# ---- Nov 28: errors in plain words (price refresh, Claude)
+NE.update({
+    "Claude couldn't answer": "Claude ले जवाफ दिन सकेन",
+    "Technical details": "प्राविधिक विवरण",
+    "Open Settings": "सेटिङ खोल्नुहोस्",
+    "Couldn't download new prices": "नयाँ मूल्य डाउनलोड हुन सकेन",
+    "Try again": "फेरि प्रयास गर्नुहोस्",
+    "Your last saved prices (market date {md}) are still shown; nothing was changed. This is usually a short problem with the price website or your internet connection.": "पछिल्लो पटक सेभ भएको मूल्य (बजार मिति {md}) नै देखाइएको छ; केही पनि बदलिएको छैन। प्रायः यो मूल्य वेबसाइट वा इन्टरनेट जडानको छोटो समस्या हो।",
+    "No prices are saved yet, so values show \"—\" until a download works. This is usually a short problem with the price website or your internet connection.": "अहिलेसम्म कुनै मूल्य सेभ भएको छैन, त्यसैले डाउनलोड नभएसम्म मूल्य \"—\" देखिन्छ। प्रायः यो मूल्य वेबसाइट वा इन्टरनेट जडानको छोटो समस्या हो।",
+})

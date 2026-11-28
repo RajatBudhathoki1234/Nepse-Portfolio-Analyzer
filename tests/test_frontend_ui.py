@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).parent.parent
 
 
-def _wrapper(tmp_path: Path, key: str | None) -> Path:
+def _wrapper(tmp_path: Path, key: str | None, extra: tuple = ()) -> Path:
     lines = ["import os, sys", f"APP = r'{(ROOT / 'app.py').as_posix()}'", "sys.path.insert(0, os.path.dirname(APP))",
              "import nepse",
              "from nepse import ai",
@@ -22,6 +22,7 @@ def _wrapper(tmp_path: Path, key: str | None) -> Path:
              "nepse._source_mtimes = {n: os.path.getmtime(m.__file__) for n, m in list(sys.modules.items())"
              " if (n == 'nepse' or n.startswith('nepse.')) and getattr(m, '__file__', None)}",
              f"ai.find_api_key = lambda explicit=None: ({key!r}, 'environment variable') if {key!r} else (None, None)",
+             *extra,
              "src = open(APP, encoding='utf-8').read()",
              "src = src[:src.rfind('st.navigation(')] + os.environ['UI_PAGE'] + '()' + chr(10)",
              "exec(compile(src, APP, 'exec'), {'__file__': APP, '__name__': '__main__'})"]
@@ -35,7 +36,7 @@ def make(tmp_path, monkeypatch):
     """make(state, key=None) -> run(page, **session) ; state in {'empty', 'noprices', 'priced', 'prices_only'}."""
     from nepse.db import PortfolioDB, utc_now_iso
 
-    def _make(state: str, key: str | None = None):
+    def _make(state: str, key: str | None = None, extra: tuple = ()):
         dbp = tmp_path / f"{state}.db"
         db = PortfolioDB(dbp)
         db.set_setting("auto_refresh", "0")
@@ -48,7 +49,7 @@ def make(tmp_path, monkeypatch):
                                            "prev_close": [590.0, 182.0]}), "test", "2026-11-26", utc_now_iso())
         monkeypatch.setenv("NEPSE_DB_PATH", str(dbp))
         monkeypatch.setenv("ANTHROPIC_API_KEY", "")
-        wrap = _wrapper(tmp_path, key)
+        wrap = _wrapper(tmp_path, key, extra)
 
         def run(page: str, lang: str = "en", **session):
             from streamlit.testing.v1 import AppTest
@@ -179,3 +180,35 @@ def test_price_history_without_saved_history_offers_the_download(make):
     assert "No saved price history for NABIL" in [h.value for h in at.header]
     assert _btn(at, "hist_none_go").label == "Download NABIL history"
     assert _btn(at, "hist_all").proto.type == "primary"      # nothing to show yet, so it is the card's action
+
+
+# ------------------------------------------------------------ errors in plain words
+def test_failed_price_refresh_explains_and_offers_retry(make):
+    run, _ = make("priced")
+    at = run("page_dashboard", price_error="MarketDataError: All price sources failed -> ShareSansar: timeout")
+    err = at.error[0]
+    assert "Your last saved prices (market date 2026-11-26) are still shown" in err.value
+    assert "MarketDataError" not in err.value                 # raw text only under 'Technical details'
+    assert _btn(at, "hdr_retry").proto.type == "primary"
+
+
+def test_failed_price_refresh_with_nothing_saved(make):
+    run, _ = make("empty")
+    at = run("page_holdings", price_error="MarketDataError: offline")
+    assert "No prices are saved yet" in at.error[0].value
+
+
+FAIL_401 = ("def _fail(*a, **k):",
+            "    raise ai.AIUnavailable('Claude API call failed: Error code: 401 - authentication_error')",
+            "ai.generate_insights = _fail")
+
+
+def test_claude_error_is_explained_with_next_step(make):
+    run, _ = make("priced", key="sk-test-not-used", extra=FAIL_401)    # the call is stubbed: no network
+    at = run("page_ai")
+    gen = [b for b in at.button if b.label == "Generate insights"][0]
+    gen.click().run()
+    assert not at.exception
+    err = at.error[0].value
+    assert "did not accept the API key" in err and "401" not in err
+    assert any("Open Settings" in str(p.proto) for p in at.get("page_link"))
