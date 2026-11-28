@@ -210,10 +210,46 @@ def styled_table(df: pd.DataFrame, money: dict | None = None, signed: dict | Non
         fmt[c] = ui.date
     for c, mapping in (labels or {}).items():
         fmt[c] = lambda x, m=mapping: m.get(x, x)
-    sty = df.style.format(fmt)
-    if colored:
-        sty = sty.map(pl_style, subset=colored)
+    for c in colored or []:         # gains/losses never by colour alone: sign + arrow
+        fmt[c] = lambda x, base=fmt.get(c, str): design.with_arrow(base(x), x)
+    # The grid draws any missing cell as a faint "None" whatever the Styler says, so a formatted column
+    # that has gaps is sent as its display text ("—" for missing). Columns without gaps stay numeric
+    # (correct sorting); table() right-aligns the text ones.
+    text_cols = [c for c in fmt if c in df.columns and df[c].isna().any()]
+    orig = df
+    if text_cols:
+        df = df.copy()
+        for c in text_cols:
+            df[c] = [fmt[c](x) if not (x is None or (isinstance(x, float) and math.isnan(x))) else "—"
+                     for x in df[c]]
+    sty = df.style.format({c: f for c, f in fmt.items() if c not in text_cols}, na_rep="—")
+    if colored:   # colour from the real numbers (some columns may now hold display text)
+        sty = sty.apply(lambda col: [pl_style(v) for v in orig[col.name]], subset=colored)
+    sty.np_text_cols = text_cols
     return sty
+
+
+def table(sty, column_config: dict | None = None, **kw):
+    """st.dataframe for a styled_table(): numbers that had to become text stay right-aligned."""
+    cfg = dict(column_config or {})
+    for c in getattr(sty, "np_text_cols", []):
+        cur = cfg.get(c)
+        if isinstance(cur, dict):
+            cfg[c] = {"width": design.TEXT_NUMBER_COL_PX, **cur, "alignment": "right"}
+        else:
+            cfg[c] = st.column_config.TextColumn(cur or c, alignment="right", width=design.TEXT_NUMBER_COL_PX)
+    return st.dataframe(sty, column_config=cfg, **kw)
+
+
+def date_col(label: str, with_time: bool = False):
+    """Date column with a fixed width: the grid sizes columns before the web font loads and clipped the
+    last character ('2025-10-1')."""
+    return st.column_config.Column(label, width=design.DATETIME_COL_PX if with_time else design.DATE_COL_PX)
+
+
+def num_text_col(label: str, help: str | None = None):
+    """A column of numbers already formatted as text (lakh grouping / Nepali digits): right-aligned."""
+    return st.column_config.TextColumn(label, alignment="right", help=help)
 
 
 def show_chart(fig, alt: str, zoom: bool = False) -> None:
@@ -945,16 +981,18 @@ def _recent_card() -> None:
     with card(key="recent", height="stretch"):
         with card_head(T("Recent transactions"), ":material/receipt_long:"):
             st.page_link(PAGE_TX, label=T("All"), icon=":material/arrow_forward:")
-        recent = tx.sort_values(["trade_date", "id"], ascending=False).head(6).copy()
-        # Dividends and bonus shares have no trade price; show "—" rather than Rs. 0.00.
-        recent["price"] = [("—" if side in ("DIVIDEND", "BONUS") else npr(p, 2))
-                           for side, p in zip(recent["side"], recent["price"])]
-        st.dataframe(styled_table(recent[["trade_date", "symbol", "side", "units", "price"]],
-                                  units=["units"], dates=["trade_date"],
-                                  labels={"side": SIDE_LABEL}),
-                     hide_index=True, width="stretch", alt=T("Your most recent transactions"),
-                     column_config={"trade_date": T("Date"), "symbol": T("Symbol"), "side": T("Type"),
-                                    "units": T("Units"), "price": T("Price")})
+        # A compact list instead of a 5-column table: nothing is clipped in a one-third-width card or on phones.
+        for r in tx.sort_values(["trade_date", "id"], ascending=False).head(6).itertuples():
+            if r.side == "DIVIDEND":
+                detail = npr(r.amount, 2)
+            else:
+                detail = T("{n} units").format(n=fmt_units(r.units))
+                if r.side != "BONUS":        # bonus shares have no price: never 'Rs. 0.00'
+                    detail += " " + T("at {p}").format(p=npr(r.price, 2))
+            with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                              gap="small"):
+                st.markdown(f"**{r.symbol}** · {SIDE_LABEL[r.side]}  \n:gray[{detail}]", width="content")
+                st.caption(ui.date(r.trade_date), width="content")
 
 
 def page_dashboard():
@@ -1181,6 +1219,19 @@ def confirm_delete(row: dict) -> None:
             st.rerun()
 
 
+def tx_display(df: pd.DataFrame) -> pd.DataFrame:
+    """Display copy of transaction rows: dividends and bonus shares have no trade price or fee, and only
+    dividends have an amount - those cells show "—", never Rs. 0.00. The stored data is unchanged."""
+    out = df.copy()
+    if "notes" in out:
+        out["notes"] = out["notes"].fillna("")
+    no_price = out["side"].isin(["DIVIDEND", "BONUS"])
+    out["price"] = out["price"].astype(float).mask(no_price)
+    out["fees"] = out["fees"].astype(float).mask(no_price & (out["fees"].fillna(0) == 0))
+    out["amount"] = pd.to_numeric(out["amount"], errors="coerce").mask(out["side"] != "DIVIDEND")
+    return out
+
+
 def _transactions_table() -> None:
     with card():
         st.header(T("All transactions"), anchor=False)
@@ -1201,17 +1252,17 @@ def _transactions_table() -> None:
         start, end = (rng[0], rng[1]) if isinstance(rng, tuple) and len(rng) == 2 else (None, None)
         shown = insights.filter_transactions(tx, query, sides, start, end)
         shown = shown.sort_values(["trade_date", "id"], ascending=False).reset_index(drop=True)
-        shown["notes"] = shown["notes"].fillna("")
+        shown = tx_display(shown)
         st.caption(T("Showing {a} of {b} · select a row to delete it").format(
             a=ui.num(len(shown), "d"), b=ui.num(len(tx), "d")))
-        event = st.dataframe(
+        event = table(
             styled_table(shown, money={"price": 2, "fees": 2, "amount": 2}, units=["units"],
                          dates=["trade_date"], labels={"side": SIDE_LABEL}),
             hide_index=True, alt=T("Recorded transactions, newest first"), key="tx_table",
             on_select="rerun", selection_mode="single-row",
             column_config={
                 "id": st.column_config.NumberColumn(T("ID"), width="small"),
-                "trade_date": T("Date"), "symbol": T("Symbol"), "side": T("Type"), "units": T("Units"),
+                "trade_date": date_col(T("Date")), "symbol": T("Symbol"), "side": T("Type"), "units": T("Units"),
                 "price": T("Price"), "fees": T("Fees"), "amount": T("Dividend"), "notes": T("Notes"),
             })
         picked = [i for i in (event.selection.rows if event else []) if i < len(shown)]
@@ -1376,14 +1427,18 @@ def _import_csv(df: pd.DataFrame):
 
 
 # ============================================================ holdings
+# Most important first (what it is worth, how it is doing, how big it is), so phones see them without scrolling.
 HOLD_COLUMNS = {
     "symbol": st.column_config.Column(T("Symbol"), pinned=True),
-    "sector": T("Sector"), "units": T("Units"), "avg_cost": T("Avg cost"), "cost_basis": T("Cost"),
-    "ltp": st.column_config.Column(T("LTP"), help=T("Latest downloaded price")),
     "market_value": T("Value"), "unrealized_pl": T("Unrealized P/L"), "unrealized_pct": T("Unrealized %"),
+    "weight_pct": st.column_config.ProgressColumn(T("Weight"), format="%.1f%%", min_value=0, max_value=100,
+                                                  help=ui.gloss("Weight")),
+    "units": T("Units"), "avg_cost": T("Avg cost"),
+    "ltp": st.column_config.Column(T("LTP"), help=ui.gloss("LTP")),
+    "cost_basis": T("Cost"),
     "dividends": st.column_config.Column(T("Dividends"), help=T("Cash credited after tax")),
-    "weight_pct": st.column_config.ProgressColumn(T("Weight"), format="%.1f%%", min_value=0, max_value=100),
-    "first_buy": T("First buy"),
+    "sector": T("Sector"),
+    "first_buy": date_col(T("First buy")),
 }
 
 
@@ -1411,12 +1466,12 @@ def _stock_detail(sym: str) -> None:
         with left:
             st.markdown("**" + T("Open lots") + "** " + T("(sold first → last)"))
             lots = d["lots"]
-            st.dataframe(
+            table(
                 styled_table(lots, money={"cost": 0, "cost_per_unit": 2}, units=["units", "held_days",
                                                                                    "long_term_in_days"],
                              dates=["date"]),
                 hide_index=True, alt=T("Open FIFO lots for {sym}").format(sym=sym),
-                column_config={"date": T("Bought"), "units": T("Units"), "cost": T("Cost"),
+                column_config={"date": date_col(T("Bought")), "units": T("Units"), "cost": T("Cost"),
                                "cost_per_unit": T("Cost / unit"), "held_days": T("Days held"),
                                "long_term_in_days": st.column_config.Column(
                                    T("Days to long-term"),
@@ -1424,13 +1479,13 @@ def _stock_detail(sym: str) -> None:
                                        n=ui.num(tax.LONG_TERM_AFTER_DAYS, "d")))})
         with right:
             st.markdown("**" + T("Transactions") + "**")
-            st.dataframe(
-                styled_table(d["transactions"].drop(columns=["symbol"]),
+            table(
+                styled_table(tx_display(d["transactions"].drop(columns=["symbol"])),
                              money={"price": 2, "fees": 2, "amount": 2}, units=["units"],
                              dates=["trade_date"], labels={"side": SIDE_LABEL}),
                 hide_index=True, alt=T("Transactions for {sym}").format(sym=sym),
                 column_config={"id": st.column_config.NumberColumn(T("ID"), width="small"),
-                               "trade_date": T("Date"), "side": T("Type"), "units": T("Units"),
+                               "trade_date": date_col(T("Date")), "side": T("Type"), "units": T("Units"),
                                "price": T("Price"), "fees": T("Fees"), "amount": T("Dividend"),
                                "notes": T("Notes")})
 
@@ -1460,9 +1515,10 @@ def page_holdings():
         if valued.empty:
             st.caption(T("You don't hold any shares right now."))
         else:
-            st.caption(":material/touch_app: " + T("Select a row to see its lots, dividends and history."))
-            show = valued[list(HOLD_COLUMNS)]
-            event = st.dataframe(
+            st.caption(":material/touch_app: " + T("Largest holding first. Select a row to see its lots, dividends and history; click a column header to sort."))
+            show = valued[list(HOLD_COLUMNS)].sort_values("market_value", ascending=False,
+                                                          na_position="last").reset_index(drop=True)
+            event = table(
                 styled_table(show, money={"avg_cost": 2, "cost_basis": 0, "ltp": 2, "market_value": 0,
                                           "dividends": 0},
                              signed={"unrealized_pl": 0}, pcts=["unrealized_pct"], units=["units"],
@@ -1487,7 +1543,7 @@ def page_holdings():
         if res.realized.empty:
             st.caption(T("No sales yet."))
         else:
-            st.dataframe(
+            table(
                 styled_table(res.realized, money={"sell_price": 2, "proceeds": 0, "cost_basis": 0, "est_cgt": 2},
                              signed={"realized_pl": 0}, pcts=["realized_pct"], units=["units"],
                              colored=["realized_pl", "realized_pct"], dates=["date"]),
@@ -1495,7 +1551,7 @@ def page_holdings():
                 column_order=["date", "symbol", "units", "sell_price", "proceeds", "cost_basis",
                               "realized_pl", "realized_pct", "est_cgt"],
                 column_config={
-                    "date": T("Date"), "symbol": T("Symbol"), "units": T("Units"), "sell_price": T("Sell price"),
+                    "date": date_col(T("Date")), "symbol": T("Symbol"), "units": T("Units"), "sell_price": T("Sell price"),
                     "proceeds": T("Proceeds"), "cost_basis": T("Cost"), "realized_pl": T("Realized P/L"),
                     "realized_pct": T("Realized %"),
                     "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on gains from shares held {n} days or less, {l} if held longer.").format(
@@ -1517,11 +1573,11 @@ def page_holdings():
             per_stock = res.dividends.groupby("symbol", as_index=False).agg(
                 payments=("amount", "size"), total=("amount", "sum"), last_paid=("date", "max"))
             per_stock["still_held"] = per_stock["symbol"].isin(held_now)
-            st.dataframe(
+            table(
                 styled_table(per_stock, money={"total": 2}, units=["payments"], dates=["last_paid"]),
                 hide_index=True, alt=T("Cash dividends received per stock"),
                 column_config={"symbol": T("Symbol"), "payments": T("Payments"), "total": T("Total"),
-                               "last_paid": T("Last credited"),
+                               "last_paid": date_col(T("Last credited")),
                                "still_held": st.column_config.CheckboxColumn(T("Still held"))})
             st.caption(T("Amounts credited after tax, including stocks you no longer hold."))
 
@@ -1565,7 +1621,7 @@ def page_watchlist():
                         T("Heard a tip? Add the symbol above to follow its price from today without buying it. The watchlist never tells you to buy or sell."),
                         ICONS["watch"], key="watch_empty")
             return
-        event = st.dataframe(
+        event = table(
             styled_table(w, money={"added_price": 2, "ltp": 2, "low_52w": 2, "high_52w": 2},
                          pcts=["change_pct", "since_added_pct"], colored=["change_pct", "since_added_pct"],
                          dates=["added_on", "market_as_of"]),
@@ -1573,13 +1629,13 @@ def page_watchlist():
             on_select="rerun", selection_mode="single-row",
             column_config={
                 "symbol": st.column_config.Column(T("Symbol"), pinned=True), "note": T("Note"),
-                "added_on": T("Added on"), "added_price": T("Price when added"), "ltp": T("LTP"),
+                "added_on": date_col(T("Added on")), "added_price": T("Price when added"), "ltp": T("LTP"),
                 "change_pct": T("Today"), "since_added_pct": T("Since added"),
                 "low_52w": T("52-week low"), "high_52w": T("52-week high"),
                 "range_pos_pct": st.column_config.ProgressColumn(
                     T("Where in 52-week range"), format="%.0f%%", min_value=0, max_value=100,
                     help=T("0% = at the 52-week low, 100% = at the 52-week high.")),
-                "market_as_of": T("Market date"),
+                "market_as_of": date_col(T("Market date")),
             })
         st.caption(T("Prices refresh together with your holdings (Refresh prices at the top of every page). The watchlist never suggests buying or selling."))
         picked = [i for i in (event.selection.rows if event else []) if i < len(w)]
@@ -1942,16 +1998,21 @@ def page_statements():
         T("Previous"): [_stmt_amount(m, v) for m, v in zip(fig_df["metric"], fig_df["previous"])],
         T("Page"): [ui.num(int(p), "d") if pd.notna(p) else "—" for p in fig_df["page"]],
         T("Check"): fig_df["check"].map(check_text), T("Printed line"): fig_df["quote"]}),
-        hide_index=True, width="stretch")
+        hide_index=True, width="stretch", alt=T("Figures read from the report, with page and check"),
+        column_config={T("Current"): num_text_col(T("Current")), T("Previous"): num_text_col(T("Previous")),
+                       T("Page"): num_text_col(T("Page"))})
 
     st.markdown("#### :material/calculate: " + T("Calculated by Python"))
     fmt = lambda v: "—" if v is None or pd.isna(v) else ui.num(v, ".2f")  # noqa: E731
     c1, c2 = st.columns([3, 2])
     c1.dataframe(pd.DataFrame({T("Ratio"): rat["ratio"], T("Formula"): rat["formula"],
                                T("Current"): rat["current"].map(fmt), T("Previous"): rat["previous"].map(fmt)}),
-                 hide_index=True, width="stretch")
-    c2.dataframe(pd.DataFrame({T("Item"): gro["label"], T("Growth vs previous"): gro["growth_pct"].map(pct)}),
-                 hide_index=True, width="stretch")
+                 hide_index=True, width="stretch", alt=T("Ratios calculated in Python"),
+                 column_config={T("Current"): num_text_col(T("Current")), T("Previous"): num_text_col(T("Previous"))})
+    c2.dataframe(pd.DataFrame({T("Item"): gro["label"], T("Growth vs previous"): gro["growth_pct"].map(
+                     lambda v: design.with_arrow(pct(v), v))}),
+                 hide_index=True, width="stretch", alt=T("Growth compared with the previous period"),
+                 column_config={T("Growth vs previous"): num_text_col(T("Growth vs previous"))})
     if gro.empty:
         c2.caption(T("No previous-period figures in the report, so growth cannot be calculated."))
     _stmt_chart(fig_df, ["revenue", "net_interest_income", "operating_profit", "net_profit"], raw,
@@ -2112,7 +2173,7 @@ def page_scenario():
         fig.update_xaxes(showticklabels=True, ticksuffix="%")
         show_chart(fig, T("Weight before and after"))
 
-    st.dataframe(styled_table(res.table, money={"ltp": 2, "new_ltp": 2, "market_value": 0, "new_value": 0},
+    table(styled_table(res.table, money={"ltp": 2, "new_ltp": 2, "market_value": 0, "new_value": 0},
                               signed={"value_change": 0, "unrealized_pl": 0, "new_unrealized_pl": 0},
                               pcts=["shock_pct"], shares=["weight_pct", "new_weight_pct"], units=["units"],
                               colored=["value_change", "new_unrealized_pl"]),
@@ -2284,7 +2345,7 @@ def page_rebalance():
     side = {"BUY": T("Buy"), "SELL": T("Sell"), "—": "—"}
     trades_card = card(key="rb_trades")
     trades_card.markdown("**" + T("Hypothetical trades and estimated costs") + "**")
-    trades_card.dataframe(styled_table(t[["symbol", "side", "trade_units", "ltp", "amount", "commission", "sebon_fee",
+    table(styled_table(t[["symbol", "side", "trade_units", "ltp", "amount", "commission", "sebon_fee",
                                  "dp_charge", "fees", "weight_pct", "target_pct", "weight_after_pct", "flag"]],
                               money={"ltp": 2, "amount": 2, "commission": 2, "sebon_fee": 2, "dp_charge": 2,
                                      "fees": 2},
@@ -2538,7 +2599,7 @@ def _page_news():
         with st.expander(T("All matches as a table ({n})").format(n=ui.num(len(m), "d")), icon=":material/table_rows:"):
             st.dataframe(m[["symbol", "match", "date", "source", "title", "sentiment", "summary", "url"]],
                          hide_index=True, width="stretch",
-                         column_config={"symbol": T("Symbol"), "match": T("Match"), "date": T("Date"),
+                         column_config={"symbol": T("Symbol"), "match": T("Match"), "date": date_col(T("Date")),
                                         "source": T("Source"), "title": T("Headline"), "sentiment": T("Sentiment"),
                                         "summary": T("Summary"),
                                         "url": st.column_config.LinkColumn(T("Original"), display_text=T("Open"))})
@@ -2549,7 +2610,7 @@ def _page_news():
                     symbols=view["symbols"].map(", ".join), sectors=view["sectors"].map(lambda l: ", ".join(T(x) for x in l)))
     st.dataframe(t[["published_at", "source", "title", "sentiment", "confidence", "summary", "reason",
                     "symbols", "sectors", "url"]], hide_index=True, width="stretch",
-                 column_config={"published_at": T("Published"), "source": T("Source"), "title": T("Headline"),
+                 column_config={"published_at": date_col(T("Published"), with_time=True), "source": T("Source"), "title": T("Headline"),
                                 "sentiment": T("Sentiment"), "confidence": T("Confidence"), "summary": T("Summary"),
                                 "reason": T("Why this sentiment"), "symbols": T("Symbols"), "sectors": T("Sectors"),
                                 "url": st.column_config.LinkColumn(T("Original"), display_text=T("Open"))})

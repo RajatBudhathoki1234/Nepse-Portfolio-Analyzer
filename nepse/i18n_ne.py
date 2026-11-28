@@ -898,3 +898,11 @@ NE.update({
     "Then only your sentence and the names of your stocks and sectors are sent.": "त्यसपछि तपाईंको वाक्य र तपाईंका सेयर तथा क्षेत्रका नाम मात्र पठाइन्छन्।",
     "Then the headline and text of those articles are sent (treated as untrusted data); each result is saved and never sent again.": "त्यसपछि ती समाचारको शीर्षक र पाठ पठाइन्छ (अविश्वसनीय डाटाको रूपमा); हरेक नतिजा सेभ हुन्छ र फेरि पठाइँदैन।",
 })
+
+# ---- Nov 28: tables
+NE.update({
+    "Largest holding first. Select a row to see its lots, dividends and history; click a column header to sort.": "सबैभन्दा ठूलो होल्डिङ पहिले। लट, लाभांश र इतिहास हेर्न पङ्क्ति छान्नुहोस्; क्रम मिलाउन स्तम्भको शीर्षकमा क्लिक गर्नुहोस्।",
+    "Figures read from the report, with page and check": "रिपोर्टबाट पढिएका अङ्क, पेज र जाँचसहित",
+    "Ratios calculated in Python": "Python मा गणना गरिएका अनुपात",
+    "Growth compared with the previous period": "अघिल्लो अवधिको तुलनामा वृद्धि",
+})

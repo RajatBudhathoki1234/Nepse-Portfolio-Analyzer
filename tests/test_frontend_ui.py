@@ -255,3 +255,18 @@ def test_advisor_answer_is_split_into_data_and_interpretation(make):
     assert "From your data" in text and "- Value Rs. 69,000" in text
     assert "NABIL is most of the portfolio." in text
     assert "**From your data**" not in [m.value for m in at.markdown]          # markers became badges
+
+
+# ------------------------------------------------------------ tables
+def test_tables_show_dash_for_missing_and_arrows_for_gains(make):
+    run, db = make("priced")
+    db.add_dividend("2025-06-01", "NABIL", 950.0, "")
+    at = run("page_transactions")
+    df = at.dataframe[0].value
+    div = df[df["side"] == "DIVIDEND"].iloc[0]
+    assert div["price"] == "—" and div["fees"] == "—" and div["amount"] == "Rs. 950.00"
+    assert "None" not in df.astype(str).to_string()
+    at = run("page_holdings")
+    hold = at.dataframe[0].value
+    assert list(hold["symbol"]) == ["NABIL", "UPPER"]                  # largest value first (60,000 > 9,000)
+    assert list(hold.columns[:4]) == ["symbol", "market_value", "unrealized_pl", "unrealized_pct"]
