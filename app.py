@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+from functools import partial
 import os
 import sqlite3
 import sys
@@ -629,8 +630,8 @@ def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True, 
                 st.button(T("Refresh prices"), icon=":material/refresh:", key="hdr_refresh", type="secondary",
                           on_click=_refresh_clicked, help=T("Download the latest prices (ShareSansar, MeroLagani as backup)."))
                 with st.popover(T("Glossary"), icon=":material/help:", type="tertiary"):
-                    for term, meaning in ui.glossary.items():
-                        st.markdown(f"**{term}** - {meaning}")
+                    # one Markdown block, not one element per term: this popover is built on every page run
+                    st.markdown("\n\n".join(f"**{term}** - {meaning}" for term, meaning in ui.glossary.items()))
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
                           gap="small"):
             if status:
@@ -1346,7 +1347,7 @@ def page_transactions():
                                                 help=T("Made-up trades for the demo, marked SAMPLE.")):
                 _import_csv(pd.read_csv(SAMPLE_TX))
             if not tx.empty:
-                st.download_button(T("Export CSV"), tx.drop(columns=["id"]).to_csv(index=False),
+                st.download_button(T("Export CSV"), lambda d=tx: d.drop(columns=["id"]).to_csv(index=False),
                                    "transactions.csv", "text/csv", icon=":material/download:")
     with t_sec:
         sectors = db.sectors()
@@ -2415,15 +2416,16 @@ def page_rebalance():
             ai_error(e, "e7")
     if st.session_state.get("rb_explain"):
         ai_panel(st.session_state["rb_explain"], T("Strategy explanation"), "rebalance")
-    report = rebalance.report_markdown(profile, score, assessment, comparison, strat, data_info(), excluded,
-                                       st.session_state.get("rb_explain"),
-                                       to_npt(datetime.now(timezone.utc).isoformat()))
+    # Built only when the button is clicked (download_button runs the callable on click, on another
+    # thread), so every input that reads the session or the database is evaluated now.
+    report = partial(rebalance.report_markdown, profile, score, assessment, comparison, strat, data_info(), excluded,
+                     st.session_state.get("rb_explain"), to_npt(datetime.now(timezone.utc).isoformat()))
     with card(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
         with st.container(gap="small"):
             card_head(T("Risk assessment report"), ":material/description:")
             st.caption(T("Profile, score breakdown, strategy comparison, hypothetical trades and fees, limitations{x}.").format(
                 x=T(", and Claude's explanation") if st.session_state.get("rb_explain") else ""))
-        st.download_button(T("Download risk report (.md)"), report.encode("utf-8"),
+        st.download_button(T("Download risk report (.md)"), lambda: report().encode("utf-8"),
                            file_name=f"risk_report_{date.today().isoformat()}.md", mime="text/markdown",
                            icon=":material/download:", type="primary")
     show_payload(payload, T("Exactly what is sent to Claude (computed numbers only)"), "p4")
@@ -2685,8 +2687,8 @@ def page_reports():
             with st.container(gap="small"):
                 card_head(T("Portfolio report"), ":material/description:")
                 st.caption(T("Summary, every holding, realized sales and the rule-based risk check, with the price source and date."))
-            st.download_button(T("Download report (.md)"),
-                               reports.portfolio_report(summary, valued, res.realized, assessment, data_info(), stamp).encode("utf-8"),
+            make_report = partial(reports.portfolio_report, summary, valued, res.realized, assessment, data_info(), stamp)
+            st.download_button(T("Download report (.md)"), lambda: make_report().encode("utf-8"),   # built on click
                                file_name=f"portfolio_report_{today}.md", mime="text/markdown",
                                icon=":material/download:", type="primary")
         verified_badge()
@@ -2705,7 +2707,7 @@ def page_reports():
                        (T("Dividends"), res.dividends, "dividends"),
                        (T("Transactions"), tx.drop(columns=["id"], errors="ignore"), "transactions")]
             for label, df, name in exports:
-                st.download_button(label, _csv(df), file_name=f"{name}_{today}.csv", mime="text/csv",
+                st.download_button(label, lambda d=df: _csv(d), file_name=f"{name}_{today}.csv", mime="text/csv",
                                    icon=":material/download:", disabled=df is None or df.empty, key=f"csv_{name}")
 
     with card(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
