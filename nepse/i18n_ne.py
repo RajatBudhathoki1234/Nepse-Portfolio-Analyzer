@@ -843,3 +843,25 @@ NE.update({
     "Value, unrealized profit/loss and today's change need downloaded prices, so they show \"—\" - never a guess. What you invested, realized profit and dividends are shown.": "मूल्य, अप्राप्त नाफा/नोक्सान र आजको परिवर्तनका लागि डाउनलोड गरिएको मूल्य चाहिन्छ, त्यसैले ती \"—\" देखिन्छन् - कहिल्यै अनुमान गरिँदैन। लगानी, प्राप्त नाफा र लाभांश देखाइएका छन्।",
     "Realized + dividends only": "प्राप्त नाफा + लाभांश मात्र",
 })
+
+# ---- Nov 28: empty states with one next step
+NE.update({
+    "Open the get-started guide": "सुरु गर्ने निर्देशिका खोल्नुहोस्",
+    "Add a trade": "कारोबार थप्नुहोस्",
+    "Open Holdings & P/L": "होल्डिङ र नाफा/नोक्सान खोल्नुहोस्",
+    "Your realized profit and dividends are on Holdings & P/L. Record a new buy to start again.": "तपाईंको प्राप्त नाफा र लाभांश 'होल्डिङ र नाफा/नोक्सान' मा छ। फेरि सुरु गर्न नयाँ खरिद लेख्नुहोस्।",
+    "Download prices and add your trades with the three-step guide on the Dashboard, or load the made-up sample portfolio to look around.": "ड्यासबोर्डको तीन चरणको निर्देशिकाबाट मूल्य डाउनलोड गरी कारोबार थप्नुहोस्, वा हेर्नका लागि नमुना (काल्पनिक) पोर्टफोलियो लोड गर्नुहोस्।",
+    "Download today's prices or add a holding first.": "पहिले आजको मूल्य डाउनलोड गर्नुहोस् वा होल्डिङ थप्नुहोस्।",
+    "AI insights explain your own portfolio, so they need at least one holding.": "AI विश्लेषणले तपाईंकै पोर्टफोलियो बुझाउँछ, त्यसैले कम्तीमा एउटा होल्डिङ चाहिन्छ।",
+    "The advisor answers questions about your own portfolio, so it needs at least one holding.": "सल्लाहकारले तपाईंकै पोर्टफोलियोबारे प्रश्नको जवाफ दिन्छ, त्यसैले कम्तीमा एउटा होल्डिङ चाहिन्छ।",
+    "Download recent headlines from ShareSansar and MeroLagani (robots.txt is respected), or add an article by hand above.": "ShareSansar र MeroLagani बाट हालका समाचार डाउनलोड गर्नुहोस् (robots.txt पालना गरिन्छ), वा माथि आफैं समाचार थप्नुहोस्।",
+    "Reports are built only from your own trades. Add some with the get-started guide on the Dashboard.": "रिपोर्ट तपाईंकै कारोबारबाट मात्र बन्छ। ड्यासबोर्डको सुरु गर्ने निर्देशिकाबाट कारोबार थप्नुहोस्।",
+    "No transactions yet": "अहिलेसम्म कुनै कारोबार छैन",
+    "Add one above, import your MeroShare history on Import / export, or load the sample data there.": "माथि एउटा थप्नुहोस्, 'आयात / निर्यात' मा मेरोसेयर इतिहास आयात गर्नुहोस्, वा त्यहीँ नमुना डाटा लोड गर्नुहोस्।",
+    "Nothing on your watchlist yet": "वाचलिस्टमा अहिलेसम्म केही छैन",
+    "Heard a tip? Add the symbol above to follow its price from today without buying it. The watchlist never tells you to buy or sell.": "कसैले सेयर सुझायो? नकिनी आजदेखि त्यसको मूल्य हेर्न माथि सिम्बोल थप्नुहोस्। वाचलिस्टले कहिल्यै किन्न वा बेच्न भन्दैन।",
+    "No saved price history for {sym}": "{sym} को मूल्य इतिहास सेभ भएको छैन",
+    "Download {sym} history": "{sym} को इतिहास डाउनलोड गर्नुहोस्",
+    "Download daily prices from MeroLagani to see the chart, your own buys and sells, and the period statistics. Nothing is estimated.": "चार्ट, तपाईंका खरिद-बिक्री र अवधिको तथ्याङ्क हेर्न MeroLagani बाट दैनिक मूल्य डाउनलोड गर्नुहोस्। केही पनि अनुमान गरिँदैन।",
+    "Not enough saved history yet. Download it with the button above - it needs daily prices for your holdings; nothing is estimated.": "अहिलेसम्म पर्याप्त इतिहास सेभ भएको छैन। माथिको बटनबाट डाउनलोड गर्नुहोस् - यसलाई होल्डिङको दैनिक मूल्य चाहिन्छ; केही पनि अनुमान गरिँदैन।",
+})

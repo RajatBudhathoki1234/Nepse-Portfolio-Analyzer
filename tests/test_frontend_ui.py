@@ -139,3 +139,43 @@ def test_priced_dashboard_has_no_missing_prices_banner(make):
     at = run("page_dashboard")
     assert _btn(at, "pm_refresh") is None
     assert {x.label: x.value for x in at.metric}["Portfolio value"] == "Rs. 69,000"   # 100 x 600 + 50 x 180
+
+
+# ------------------------------------------------------------ empty states: one primary next step
+@pytest.mark.parametrize("page,title,button", [
+    ("page_holdings", "No holdings yet", "hold_empty_go"),
+    ("page_history", "Nothing to chart yet", "hist_empty_go"),
+    ("page_ai", "Add holdings first", "ai_empty_go"),
+    ("page_advisor", "Add holdings first", "adv_empty_go"),
+    ("page_scenario", "Add priced holdings first", "sc_empty_go"),
+    ("page_rebalance", "Add priced holdings first", "rb_empty_go"),
+    ("page_reports", "Nothing to report yet", "rep_empty_go"),
+    ("page_news", "No news saved yet", "news_empty_go"),
+    ("page_watchlist", "Nothing on your watchlist yet", None),       # the Add form above is the action
+    ("page_transactions", "No transactions yet", None),              # the Add-trade form above is the action
+])
+def test_empty_states_on_first_run(make, page, title, button):
+    run, _ = make("empty")
+    at = run(page)
+    assert title in [h.value for h in at.header]
+    if button:
+        assert _btn(at, button).proto.type == "primary"
+    # never more than one primary button inside an empty state
+    assert sum(1 for b in at.button if b.key and b.key.endswith("_go") and b.proto.type == "primary") <= 1
+
+
+def test_empty_state_actions_follow_the_data(make):
+    run, _ = make("noprices")
+    at = run("page_scenario")                    # holdings exist but have no price -> download prices
+    assert _btn(at, "sc_empty_go").label == "Refresh prices"
+    run, _ = make("empty")
+    at = run("page_scenario")                    # nothing at all -> the get-started guide
+    assert _btn(at, "sc_empty_go").label == "Open the get-started guide"
+
+
+def test_price_history_without_saved_history_offers_the_download(make):
+    run, _ = make("priced")
+    at = run("page_history")
+    assert "No saved price history for NABIL" in [h.value for h in at.header]
+    assert _btn(at, "hist_none_go").label == "Download NABIL history"
+    assert _btn(at, "hist_all").proto.type == "primary"      # nothing to show yet, so it is the card's action

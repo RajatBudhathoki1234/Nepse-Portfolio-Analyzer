@@ -360,6 +360,21 @@ def download_history(symbols: list[str], days: int = 365) -> None:
             s=s, i=ui.num(i + 1, "d"), n=ui.num(len(symbols), "d")))
 
 
+def _download_symbol(sym: str, days: int) -> bool:
+    """Download and save one symbol's daily history. Shows the problem and returns False if it fails."""
+    try:
+        with st.spinner(T("Downloading {sym} history from MeroLagani...").format(sym=sym)):
+            h = market.fetch_history(sym, int(days))
+    except market.MarketDataError as e:
+        st.error(str(e) + ". " + T("Showing saved history, if any."), icon=ICONS["error"])
+        return False
+    if h.empty:
+        st.warning(T("Source returned no history for this symbol."), icon=ICONS["warning"])
+        return False
+    db.save_history(sym, h, "MeroLagani")
+    return True
+
+
 @st.cache_data(show_spinner=False, max_entries=8)
 def _load_state(db_path: str, version: tuple):  # noqa: ARG001 - version is the cache key
     """Portfolio state, recomputed only when the database changes (see PortfolioDB.data_version)."""
@@ -530,11 +545,37 @@ def price_status() -> None:
         st.caption(T("Values show cost only. Use **Refresh prices** to download today's prices."))
 
 
-def empty_state(title: str, body: str) -> None:
-    with card(horizontal_alignment="center"):
-        st.markdown(f"**{title}**", text_alignment="center")
+def empty_state(title: str, body: str, icon: str = ICONS["empty"], action: tuple | None = None,
+                key: str = "empty") -> bool:
+    """'Nothing here yet' panel: icon + title, why it is empty, and at most ONE primary next step.
+
+    action = (kind, label, icon, target):
+      ("page", ..., st.Page)  -> switch to that page
+      ("call", ..., callable) -> run it as the button's callback
+      ("button", ..., None)   -> return True on click, so the caller can do the work inline (with a spinner)
+    """
+    clicked = False
+    with card(key=key, horizontal_alignment="center", gap="small"):
+        st.header(title, icon=icon, anchor=False, width="content")
         st.caption(body, text_alignment="center")
-        st.page_link(PAGE_TX, label=T("Go to Transactions"), icon=":material/arrow_forward:")
+        if action:
+            kind, label, a_icon, target = action
+            if kind == "call":
+                st.button(label, icon=a_icon, type="primary", key=f"{key}_go", on_click=target)
+            else:
+                clicked = st.button(label, icon=a_icon, type="primary", key=f"{key}_go")
+                if clicked and kind == "page":
+                    st.switch_page(target)
+    return clicked
+
+
+def holdings_next_step() -> tuple:
+    """The one thing to do when a page needs (priced) holdings: get started, add a trade, or download prices."""
+    if tx.empty:
+        return ("page", T("Open the get-started guide"), ICONS["next"], PAGE_DASH)
+    if valued.empty:
+        return ("page", T("Add a trade"), ICONS["add"], PAGE_TX)
+    return ("call", T("Refresh prices"), ICONS["refresh"], _refresh_clicked)
 
 
 def no_priced_holdings() -> bool:
@@ -851,7 +892,8 @@ def page_dashboard():
         return
     if valued.empty:
         empty_state(T("You don't hold any shares right now"),
-                    T("Your realized profit and dividends are on Holdings & P/L. Add a trade to start again."))
+                    T("Your realized profit and dividends are on Holdings & P/L. Record a new buy to start again."),
+                    ICONS["empty"], ("page", T("Open Holdings & P/L"), ICONS["next"], PAGE_HOLD), key="dash_empty")
         return
 
     s = summary
@@ -1071,7 +1113,9 @@ def _transactions_table() -> None:
     with card():
         st.header(T("All transactions"), anchor=False)
         if tx.empty:
-            st.caption(T("No transactions yet. Add one above, import from MeroShare, or load the sample data."))
+            empty_state(T("No transactions yet"),
+                        T("Add one above, import your MeroShare history on Import / export, or load the sample data there."),
+                        ":material/receipt_long:", key="tx_empty")
             return
         dates = pd.to_datetime(tx["trade_date"])
         with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
@@ -1323,7 +1367,9 @@ def page_holdings():
     page_header(T("Holdings & P/L"), ":material/account_balance_wallet:",
                 T("What you own, what it cost, what it is worth, and what you have earned."))
     if tx.empty:
-        empty_state(T("No holdings yet"), T("Add trades on the Transactions page to see them here."))
+        empty_state(T("No holdings yet"),
+                    T("Download prices and add your trades with the three-step guide on the Dashboard, or load the made-up sample portfolio to look around."),
+                    ":material/account_balance_wallet:", holdings_next_step(), key="hold_empty")
         return
 
     unknown = no_priced_holdings()
@@ -1443,7 +1489,9 @@ def page_watchlist():
     with card():
         st.header(T("Watching"), anchor=False)
         if w.empty:
-            st.caption(T("Nothing on your watchlist yet."))
+            empty_state(T("Nothing on your watchlist yet"),
+                        T("Heard a tip? Add the symbol above to follow its price from today without buying it. The watchlist never tells you to buy or sell."),
+                        ICONS["watch"], key="watch_empty")
             return
         event = st.dataframe(
             styled_table(w, money={"added_price": 2, "ltp": 2, "low_52w": 2, "high_52w": 2},
@@ -1488,7 +1536,8 @@ def page_history():
     held = valued["symbol"].tolist() if not valued.empty else []
     all_syms = sorted(set(held) | set(SYMBOL_OPTIONS))
     if not all_syms:
-        empty_state(T("Nothing to chart yet"), T("Refresh prices or add a holding first."))
+        empty_state(T("Nothing to chart yet"), T("Download today's prices or add a holding first."), ICONS["chart"],
+                    ("call", T("Refresh prices"), ICONS["refresh"], _refresh_clicked), key="hist_empty")
         return
     wanted = str(st.query_params.get("symbol", "")).upper()
     with_history = list(saved_closes(held))
@@ -1499,17 +1548,9 @@ def page_history():
         days = seg(T("Period"), [90, 180, 365, 730], default=365, required=True,
                                     format_func=lambda d: {90: T("3 months"), 180: T("6 months"),
                                                            365: T("1 year"), 730: T("2 years")}[d])
-        download = st.button(T("Download history"), icon=":material/download:")
+        download = st.button(T("Download history"), icon=ICONS["download"])
     if download:
-        try:
-            with st.spinner(T("Downloading {sym} history from MeroLagani...").format(sym=sym)):
-                h = market.fetch_history(sym, int(days))
-            if h.empty:
-                st.warning(T("Source returned no history for this symbol."), icon=":material/warning:")
-            else:
-                db.save_history(sym, h, "MeroLagani")
-        except market.MarketDataError as e:
-            st.error(str(e) + ". " + T("Showing saved history, if any."), icon=":material/error:")
+        _download_symbol(sym, days)
 
     pos = valued.set_index("symbol").loc[sym].to_dict() if sym in held else None
     if pos:
@@ -1518,10 +1559,14 @@ def page_history():
             u=npr(pos["unrealized_pl"], sign=True), p=pct(pos["unrealized_pct"])))
 
     hist = db.history(sym)
-    with card():
-        if hist.empty:
-            st.caption(T("No saved history yet - click **Download history**."))
-        else:
+    if hist.empty:
+        if empty_state(T("No saved price history for {sym}").format(sym=sym),
+                       T("Download daily prices from MeroLagani to see the chart, your own buys and sells, and the period statistics. Nothing is estimated."),
+                       ICONS["history"], ("button", T("Download {sym} history").format(sym=sym), ICONS["history"], None),
+                       key="hist_none") and _download_symbol(sym, days):
+            st.rerun()
+    else:
+        with card():
             # datetime.timedelta: pd.Timedelta(days=...) warns under this pandas/NumPy combination.
             cutoff = pd.Timestamp.today().normalize() - timedelta(days=int(days))
             h = hist[hist["date"] >= cutoff].copy()
@@ -1578,10 +1623,12 @@ def page_history():
     with card():
         st.header(T("Whole-portfolio risk from history"), anchor=False)
         st.caption(T("Downloads history for every holding, then measures volatility and worst fall using today's weights. Used by the risk check and AI insights."))
-        if st.button(T("Download history for all holdings"), icon=":material/cloud_download:", disabled=not held):
+        stats = risk.portfolio_history_stats(valued, saved_closes(held))
+        # The card's one action; primary while there is nothing to show yet.
+        if st.button(T("Download history for all holdings"), icon=ICONS["history"], disabled=not held,
+                     type="secondary" if stats else "primary", key="hist_all"):
             download_history(held)
-        closes = saved_closes(held)
-        stats = risk.portfolio_history_stats(valued, closes)
+            st.rerun()
         if stats:
             st.session_state["hist_stats"] = stats
             with st.grid(3, min_column_width=180, gap="small"):
@@ -1591,7 +1638,7 @@ def page_history():
                           pct(stats["period_return_pct"]))
             st.caption(T("Based on: {syms}").format(syms=", ".join(stats["symbols_with_history"])))
         else:
-            st.caption(T("Not enough saved history yet."))
+            st.caption(T("Not enough saved history yet. Download it with the button above - it needs daily prices for your holdings; nothing is estimated."))
 
 
 # ============================================================ AI
@@ -1599,7 +1646,8 @@ def page_ai():
     page_header(T("AI insights"), ":material/auto_awesome:",
                 T("Claude explains your numbers in plain language. It only sees the computed figures shown at the bottom of this page."))
     if valued.empty:
-        empty_state(T("Add holdings first"), T("Insights need at least one holding."))
+        empty_state(T("Add holdings first"), T("AI insights explain your own portfolio, so they need at least one holding."),
+                    ICONS["ai"], holdings_next_step(), key="ai_empty")
         return
     assessment = risk.assess(valued, st.session_state.get("hist_stats"))
     goals = {"Long-term growth": T("Long-term growth"), "Regular dividend income": T("Regular dividend income"),
@@ -1661,7 +1709,8 @@ def page_advisor():
     page_header(T("AI advisor"), ":material/forum:",
                 T("Ask about your own portfolio. Every figure is calculated in Python; Claude only explains it."))
     if valued.empty:
-        empty_state(T("Add holdings first"), T("The advisor needs at least one holding."))
+        empty_state(T("Add holdings first"), T("The advisor answers questions about your own portfolio, so it needs at least one holding."),
+                    ":material/forum:", holdings_next_step(), key="adv_empty")
         return
     di = data_info()
     if "source" not in di:
@@ -1872,7 +1921,8 @@ def page_scenario():
     priced = valued[valued["ltp"].notna()] if not valued.empty else valued
     if priced.empty:
         empty_state(T("Add priced holdings first"),
-                    T("The simulator needs at least one holding with a downloaded price."))
+                    T("The simulator needs at least one holding with a downloaded price."), ":material/science:",
+                    holdings_next_step(), key="sc_empty")
         return
     syms, secs = sorted(priced["symbol"]), sorted(priced["sector"].unique())
 
@@ -2012,7 +2062,8 @@ def page_rebalance():
     priced, excluded = rebalance.priced_holdings(valued)
     if priced.empty:
         empty_state(T("Add priced holdings first"),
-                    T("Rebalancing needs at least one holding with a downloaded price."))
+                    T("Rebalancing needs at least one holding with a downloaded price."), ":material/balance:",
+                    holdings_next_step(), key="rb_empty")
         return
     if excluded:
         st.warning(T("Left out (no downloaded price): {x}").format(x=", ".join(excluded)), icon=":material/warning:")
@@ -2251,7 +2302,11 @@ def _page_news():
 
     arts = db.news_articles()
     if arts.empty:
-        empty_state(T("No news saved yet"), T("Download the latest news or add an article manually."))
+        if empty_state(T("No news saved yet"),
+                       T("Download recent headlines from ShareSansar and MeroLagani (robots.txt is respected), or add an article by hand above."),
+                       ICONS["news"], ("button", T("Download latest news"), ICONS["download"], None), key="news_empty"):
+            _news_download(list(news.SOURCES))
+            st.rerun()
         return
     language = "Nepali" if ui.ne else "English"
     ids = list(arts["id"])
@@ -2411,7 +2466,8 @@ def page_reports():
     page_header(T("Reports"), ":material/summarize:",
                 T("Download your portfolio as a report or as spreadsheets. Everything here is computed from your own data - no AI, nothing estimated."))
     if tx.empty:
-        empty_state(T("Nothing to report yet"), T("Add transactions first."))
+        empty_state(T("Nothing to report yet"), T("Reports are built only from your own trades. Add some with the get-started guide on the Dashboard."),
+                    ":material/summarize:", holdings_next_step(), key="rep_empty")
         return
     assessment = risk.assess(valued, st.session_state.get("hist_stats"))
     stamp = to_npt(datetime.now(timezone.utc).isoformat())
