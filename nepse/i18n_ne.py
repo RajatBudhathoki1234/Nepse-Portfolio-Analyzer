@@ -787,6 +787,21 @@ NE: dict[str, str] = {
     "one stock above {a}%, one sector above {b}%, fewer than {n} holdings, a holding down more than {l}%, yearly volatility above {v}%, a fall from peak beyond {d}%": "एउटै सेयर {a}% भन्दा बढी, एउटै क्षेत्र {b}% भन्दा बढी, {n} भन्दा कम होल्डिङ, कुनै होल्डिङ {l}% भन्दा बढी घाटामा, वार्षिक उतारचढाव {v}% भन्दा बढी, उच्च बिन्दुबाट {d}% भन्दा बढी गिरावट",
 }
 
+# ---- Nov 28 front-end pass: dashboard status line and Claude error hints (nepse/insights.py)
+NE.update({
+    "Download prices to see what your holdings are worth.": "तपाईंको होल्डिङको मूल्य हेर्न मूल्य डाउनलोड गर्नुहोस्।",
+    "You're up {x} overall{r}.": "समग्रमा तपाईं {x} नाफामा हुनुहुन्छ{r}।",
+    "You're down {x} overall{r}.": "समग्रमा तपाईं {x} नोक्सानमा हुनुहुन्छ{r}।",
+    "{n} risk flag(s) to look at.": "हेर्नुपर्ने जोखिम संकेत: {n}।",
+    "No Claude API key is set. Add one on the Settings page; everything else in the app works without it.": "Claude API key राखिएको छैन। सेटिङ पेजमा राख्नुहोस्; यो बिना पनि एपका अरू सबै सुविधा चल्छन्।",
+    "Claude did not accept the API key. Check it on the Settings page (it may be mistyped or revoked).": "Claude ले API key स्वीकार गरेन। सेटिङ पेजमा जाँच्नुहोस् (गलत टाइप भएको वा रद्द भएको हुन सक्छ)।",
+    "Your Anthropic account has no credit left for API calls. Add credit in the Anthropic console, then try again.": "तपाईंको Anthropic खातामा API प्रयोगका लागि क्रेडिट बाँकी छैन। Anthropic console मा क्रेडिट थपेर फेरि प्रयास गर्नुहोस्।",
+    "Too many requests in a short time. Wait a minute, then press the button again.": "छोटो समयमा धेरै अनुरोध भए। एक मिनेट पर्खेर फेरि बटन थिच्नुहोस्।",
+    "Claude is busy right now. Try again in a few minutes.": "Claude अहिले व्यस्त छ। केही मिनेटपछि फेरि प्रयास गर्नुहोस्।",
+    "Could not reach Claude. Check your internet connection, then try again.": "Claude सम्म पुग्न सकिएन। इन्टरनेट जडान जाँचेर फेरि प्रयास गर्नुहोस्।",
+    "Claude could not answer this time. Nothing was saved; you can try again.": "यस पटक Claude ले जवाफ दिन सकेन। केही पनि सेभ भएको छैन; फेरि प्रयास गर्न सक्नुहुन्छ।",
+})
+
 # English glossary term -> (Nepali term, Nepali meaning)
 NE_GLOSSARY: dict[str, tuple[str, str]] = {
     "LTP": ("LTP", "अन्तिम कारोबार मूल्य - बजार स्रोतबाट डाउनलोड गरिएको पछिल्लो मूल्य।"),

@@ -103,6 +103,82 @@ def headline(summary: dict, valued: pd.DataFrame, t: dict = THRESHOLDS, ui=EN) -
     return out
 
 
+# ------------------------------------------------------------------ first run
+ONBOARDING = ("prices", "trades", "dashboard")
+
+
+def onboarding_steps(has_prices: bool, has_trades: bool) -> list[dict]:
+    """The three 'get started' steps with a state each: done / current / todo.
+
+    Exactly one step is 'current' until all are done: the first one not done yet. Step 3 (read the
+    dashboard) is done once both prices and trades exist - that is when the guide disappears."""
+    done = {"prices": bool(has_prices), "trades": bool(has_trades)}
+    done["dashboard"] = done["prices"] and done["trades"]
+    steps, current_given = [], False
+    for key in ONBOARDING:
+        if done[key]:
+            state = "done"
+        elif not current_given:
+            state, current_given = "current", True
+        else:
+            state = "todo"
+        steps.append({"key": key, "state": state})
+    return steps
+
+
+def onboarding_progress(steps: list[dict]) -> tuple[int, int]:
+    return sum(s["state"] == "done" for s in steps), len(steps)
+
+
+def dashboard_status(summary: dict, total_return_pct, flag_count: int, ui=EN) -> str:
+    """One plain sentence for the dashboard header: how am I doing, and is there anything to look at.
+    Words carry the direction ('up' / 'down'), so it never depends on colour."""
+    if not summary.get("holdings_count") or summary.get("market_value") in (None, 0) or summary["market_value"] != summary["market_value"]:
+        first = ui.T("Download prices to see what your holdings are worth.")
+    else:
+        total = summary["total_pl"]
+        ret = (" (" + ui.pct(total_return_pct) + ")") if total_return_pct is not None else ""
+        if total >= 0:
+            first = ui.T("You're up {x} overall{r}.").format(x=ui.npr(total), r=ret)
+        else:
+            first = ui.T("You're down {x} overall{r}.").format(x=ui.npr(abs(total)), r=ret)
+    if flag_count:
+        second = ui.T("{n} risk flag(s) to look at.").format(n=ui.num(flag_count, "d"))
+    else:
+        second = ui.T("No rule-based risk flags.")
+    return first + " " + second
+
+
+# ------------------------------------------------------------------ Claude errors in plain words
+AI_ERROR_HINTS = {
+    "no_key": "No Claude API key is set. Add one on the Settings page; everything else in the app works without it.",
+    "auth": "Claude did not accept the API key. Check it on the Settings page (it may be mistyped or revoked).",
+    "credit": "Your Anthropic account has no credit left for API calls. Add credit in the Anthropic console, then try again.",
+    "rate": "Too many requests in a short time. Wait a minute, then press the button again.",
+    "overloaded": "Claude is busy right now. Try again in a few minutes.",
+    "network": "Could not reach Claude. Check your internet connection, then try again.",
+    "other": "Claude could not answer this time. Nothing was saved; you can try again.",
+}
+
+
+def ai_error_kind(message: str) -> str:
+    """Classify an AIUnavailable message so the UI can say what to do next (the raw text stays available)."""
+    m = (message or "").lower()
+    if "no claude api key" in m or "no api key" in m:
+        return "no_key"
+    if "401" in m or "authentication" in m or "invalid x-api-key" in m or ("api key" in m and "invalid" in m):
+        return "auth"
+    if "credit balance" in m or "billing" in m:
+        return "credit"
+    if "429" in m or "rate limit" in m or "rate_limit" in m:
+        return "rate"
+    if "529" in m or "overloaded" in m or "503" in m:
+        return "overloaded"
+    if "connection" in m or "timed out" in m or "timeout" in m or "getaddrinfo" in m or "network" in m:
+        return "network"
+    return "other"
+
+
 # ------------------------------------------------------------------ watchlist
 def watchlist_view(watch: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
     """Watched symbols with their latest SAVED prices. Missing prices stay NaN (shown as a dash)."""

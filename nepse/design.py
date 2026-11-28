@@ -16,7 +16,7 @@ FONT = "Inter, -apple-system, Segoe UI, sans-serif"
 
 MODES = {
     "light": {
-        "text": "#0F172A", "muted": "#64748B", "faint": "#94A3B8", "grid": "#EEF2F6",
+        "text": "#0F172A", "muted": "#5F6E84", "faint": "#94A3B8", "grid": "#EEF2F6",
         "border": "#E2E8F0", "surface": "#FFFFFF", "surface2": "#F8FAFC", "bg": "#F5F7FA",
         "gain": "#047857", "loss": "#B91C1C", "neutral": "#94A3B8", "accent": "#0369A1", "ai": "#6D28D9",
         "good": "#047857", "warning": "#B45309", "critical": "#B91C1C",
@@ -35,9 +35,57 @@ MODES = {
 
 RISK_BANDS = ((0, 25, "Low"), (25, 50, "Moderate"), (50, 100, "High"))   # same cut-offs as risk.assess
 
+# One icon per idea, used everywhere (buttons, badges, empty states) so the same thing always looks the same.
+ICONS = {
+    "refresh": ":material/refresh:", "download": ":material/download:", "upload": ":material/upload_file:",
+    "history": ":material/cloud_download:", "ai": ":material/auto_awesome:", "computed": ":material/verified:",
+    "key": ":material/key:", "key_off": ":material/key_off:", "lock": ":material/lock:", "error": ":material/error:",
+    "warning": ":material/warning:", "info": ":material/info:", "done": ":material/check_circle:",
+    "next": ":material/arrow_forward:", "add": ":material/add:", "sample": ":material/science:",
+    "import": ":material/account_balance:", "dashboard": ":material/dashboard:", "prices": ":material/cloud_off:",
+    "empty": ":material/inbox:", "news": ":material/newspaper:", "chart": ":material/candlestick_chart:",
+    "watch": ":material/visibility:", "settings": ":material/settings:", "trade": ":material/swap_horiz:",
+    "up": ":material/arrow_upward:", "down": ":material/arrow_downward:", "help": ":material/help:",
+}
+
+# Sizes shared by pages: dataframe columns that hold dates / date-times get a fixed width so they are never
+# clipped (the grid measures text before the web font loads), and chart heights come from one scale.
+DATE_COL_PX = 104
+DATETIME_COL_PX = 150
+CHART_HEIGHT = {"meter": 46, "donut": 230, "standard": 300, "candles": 540}
+STEP_STATES = ("done", "current", "todo")       # onboarding step states, see insights.onboarding_steps
+
 
 def tokens(mode: str | None) -> dict:
     return MODES["dark" if mode == "dark" else "light"]
+
+
+def trend_arrow(value) -> str:
+    """'▲' for a gain, '▼' for a loss, '' for zero / missing. Shown next to signed numbers in tables so a
+    gain or loss never depends on colour alone."""
+    if value is None or value != value or value == 0:
+        return ""
+    return "▲" if value > 0 else "▼"
+
+
+def with_arrow(text: str, value) -> str:
+    """Prefix an already formatted signed number with its trend arrow ('▲ +Rs. 1,200'). Missing stays '—'."""
+    a = trend_arrow(value)
+    return f"{a} {text}" if a else text
+
+
+def _rgb(hex_color: str) -> tuple[float, float, float]:
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def contrast_ratio(fg: str, bg: str) -> float:
+    """WCAG 2 contrast ratio of two #RRGGBB colours (1.0 - 21.0)."""
+    def lum(c):
+        r, g, b = (v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in _rgb(c))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    a, b = sorted((lum(fg), lum(bg)), reverse=True)
+    return (a + 0.05) / (b + 0.05)
 
 
 def signed_color(value, mode: str | None) -> str:
@@ -124,7 +172,7 @@ def risk_meter(score, mode: str | None, height: int = 46) -> go.Figure:
         fig.add_trace(go.Scatter(x=[score], y=[0.5], mode="markers", hoverinfo="skip", showlegend=False,
                                  marker=dict(size=13, color=t["surface"], line=dict(width=3, color=c))))
     fig.update_xaxes(range=[-2, 102], tickvals=[0, 25, 50, 100], showgrid=False, zeroline=False, fixedrange=True,
-                     tickfont=dict(size=10, color=t["faint"]), ticks="")
+                     tickfont=dict(size=10, color=t["muted"]), ticks="")
     fig.update_yaxes(range=[0, 1], visible=False, fixedrange=True)
     fig.update_layout(height=height, margin=dict(l=4, r=4, t=0, b=0), paper_bgcolor="rgba(0,0,0,0)",
                       plot_bgcolor="rgba(0,0,0,0)", showlegend=False, font=dict(family=FONT))
@@ -152,3 +200,32 @@ def split_ai_sections(text: str) -> tuple[list[tuple[str, str]], str]:
     if head or "".join(buf).strip():
         sections.append((head, "\n".join(buf).strip()))
     return sections, footer
+
+
+_DATA_MARKERS = ("**From your data**", "From your data:", "### From your data")
+_INTERP_MARKERS = ("**Interpretation**", "Interpretation:", "### Interpretation")
+
+
+def split_advisor_reply(text: str) -> dict:
+    """Split an AI-advisor answer into the part that only repeats computed figures and the part that is
+    Claude's reading of them, so the UI can show them differently.
+
+    Returns {"lead": str, "data": str, "interpretation": str, "footer": str}. The advisor prompt asks for a
+    '**From your data**' block and an '**Interpretation**' block; if Claude did not use them, everything
+    stays in "interpretation" (treated as AI text, never as verified figures)."""
+    from nepse.ai import DISCLAIMER
+    body, footer = (text or "").strip(), ""
+    i = body.rfind(DISCLAIMER)
+    if i != -1:
+        body, footer = body[:i].rstrip().rstrip("*_").rstrip(), DISCLAIMER
+
+    def find(markers):
+        hits = [(body.find(m), m) for m in markers if body.find(m) != -1]
+        return min(hits) if hits else (-1, "")
+
+    d, dm = find(_DATA_MARKERS)
+    n, nm = find(_INTERP_MARKERS)
+    if d == -1 or n == -1 or n < d:
+        return {"lead": "", "data": "", "interpretation": body, "footer": footer}
+    return {"lead": body[:d].strip(), "data": body[d + len(dm):n].strip().lstrip(":").strip(),
+            "interpretation": body[n + len(nm):].strip().lstrip(":").strip(), "footer": footer}
