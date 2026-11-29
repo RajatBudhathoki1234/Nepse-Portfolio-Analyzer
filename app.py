@@ -2803,7 +2803,9 @@ def _reset_cgt_rates() -> None:
     for k, key in tax.SETTING_KEYS.items():
         pct_value = round(tax.CGT_RATES[k] * 100, 4)
         db.set_setting(key, str(pct_value))
-        st.session_state[f"set_{key}"] = pct_value
+        # Drop the widget's state so it is rebuilt from the saved value; writing it here as well as
+        # passing value= to number_input makes Streamlit warn on every reset.
+        st.session_state.pop(f"set_{key}", None)
 
 
 def _set_api_key() -> None:
