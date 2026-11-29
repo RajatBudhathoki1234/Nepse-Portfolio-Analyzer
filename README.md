@@ -19,7 +19,7 @@ the whole portfolio at once.
 | **Market research** | Price history, News sentiment |
 | **AI intelligence** | AI insights, AI advisor, Financial statements |
 | **Risk management** | Risk & rebalancing, Scenario simulator |
-| **Reports and settings** | Reports, Settings (language, Claude API key for this browser session only, model, default risk profile, automatic price download, appearance) |
+| **Reports and settings** | Reports, Settings (language, Claude API key for this browser session only, model, default risk profile, automatic price download, capital gains tax rates, appearance) |
 
 Every page starts with the same **app bar**: page title, **NEPSE market status** (open/closed from the
 regular Sun–Thu 11:00–15:00 Nepal-time schedule; public holidays are not known to the app), whether
@@ -120,8 +120,8 @@ under 24 px on phones.
 | Page | What it does |
 |---|---|
 | **Dashboard** | Header: one computed sentence ("You're up Rs. 8,379 overall (+3.82%). 5 risk flag(s) to look at."). First run: a three-step get-started card. Without any downloaded price, values show "—" with a *Refresh prices* banner - never Rs. 0. Row 1: five KPI cards - portfolio value (vs cost), invested, total P/L, total return (total P/L ÷ everything paid for shares bought), today's change; sparklines only from saved daily closes. Row 2: performance chart (value vs cost over time with 1M–All ranges, or P/L by holding when no daily history is saved) beside a compact risk card (score, meter, largest stock, top sector, effective holdings, top rule-based flags). Row 3: allocation donut, sector bars, leaders and laggards. Row 4: key insights (plus a preview of your last AI insight - no new API call), saved news with saved sentiment, recent transactions. At 1440×900 the header, KPIs, chart and risk card fit without scrolling. |
-| **Transactions** | Add BUY / SELL / BONUS trades with fees, record cash dividends, delete, import/export CSV, load sample data, set sectors. Blocks sales of shares you don't hold. |
-| **Holdings & P/L** | Per-holding units, average cost, LTP, value, unrealized P/L, dividends, weight; realized P/L per sale; dividends per stock |
+| **Transactions** | Add BUY / SELL / BONUS trades with fees, record cash dividends, delete, import/export CSV, load sample data, set sectors. Blocks sales of shares you don't hold. The trade preview and any selected row show an itemised breakdown with every formula: purchase amount, commission / SEBON / DP fees, cost per share; for a sale, FIFO cost, proceeds, the CGT of each purchase lot (days held, term, rate period), net proceeds and net P/L. The table shows Est. CGT and Net realized P/L per sale. |
+| **Holdings & P/L** | Per-holding units, average cost, LTP, value, unrealized P/L, dividends, weight; realized P/L per sale with Est. CGT, Net P/L and Net %; dividends per stock |
 | **Price History** | Zoomable daily candlestick chart with 1M/3M/6M/1Y/All range buttons with 20/50-day averages, volume, your own buy/sell points, return, volatility and max drawdown; whole-portfolio volatility and drawdown |
 | **AI Insights** | Sends the computed numbers plus your goal, horizon and risk tolerance to Claude for a personal explanation (English or Nepali). Shows exactly what was sent. |
 | **AI advisor** | Chat with Claude about your own portfolio: performance summary, best/worst holdings, strengths and weaknesses, concentration. Python computes every figure (shown as verified metrics and in the JSON sent to Claude); each answer separates **From your data** from **Interpretation**. Suggested questions, chat history (this session only) and *Clear chat*. Needs an API key. |
@@ -169,16 +169,33 @@ under 24 px on phones.
 - **Fees (optional):** leave *Total fees* at 0 and the app works out broker commission (by trade-size
   slab, minimum Rs. 10) + SEBON fee 0.015% + DP charge Rs. 25. The rates live in `nepse/fees.py`;
   **check them against one of your broker bills**, because SEBON changes them.
-- **Capital gains tax (estimate):** each sale's FIFO lots are split by holding period (more than 365 days =
-  long term) and taxed at the rates in `nepse/tax.py` (7.5% short term, 5% long term for individuals;
-  **verify them**). Losing parts pay nothing. It is shown next to realized P/L and never subtracted from
-  any P/L figure. Your broker deducts the real CGT using MeroShare's WACC cost, so it can differ.
-  Don't include CGT in the fees of a SELL.
+- **Capital gains tax (estimate):** each sale's FIFO lots are split by holding period: held **more than
+  365 days** = long term, 365 days or less = short term (a sale exactly 365 days after the purchase is
+  short term). The gains and losses of all lots in the **same sale** are added up first: a sale with an
+  overall loss or break-even pays **Rs. 0**; a loss in one holding period is set against the other
+  period's profit and only the rest is taxed. Losses are **not** carried to other sales (netting across
+  sales has only been proposed). The rate depends on the **sale date** (dated periods in `nepse/tax.py`,
+  resident individuals - **verify them**):
+
+  | Sale date | Held 365 days or less | Held more than 365 days |
+  |---|---|---|
+  | until 16 Jul 2026 | 7.5% | 5% |
+  | 17 Jul – 21 Sep 2026 (2083/84 budget) | 10% | 7.5% |
+  | from 22 Sep 2026 (Nepal Gazette) | 5% | 3.75% |
+
+  The 17 Jul start of fiscal year 2083/84 is an assumption for "mid-July" - check the budget's effective
+  date. *Settings → Capital gains tax* shows this table and lets you enter your own rates, which then
+  replace the built-in ones for **every** sale (leave empty to use the dated rates). Each sale's
+  breakdown on *Transactions* (select its row) names the rate period used. Your broker deducts the real
+  CGT using MeroShare's WACC cost, so it can differ. Don't include CGT in the fees of a SELL.
+- **Which figures subtract the tax:** realized P/L, unrealized P/L, total P/L and their % returns are
+  **after fees and before CGT**. The tax is subtracted once, and only in figures labelled *net* or
+  *after est. CGT*: per sale *Net realized P/L*, *Net %* and net selling proceeds; *realized P/L after
+  est. CGT*; *total P/L after est. CGT* (Dashboard card note, portfolio report, data sent to Claude).
 - **MeroShare import:** *Transactions → Import / export*. Upload the CSV from MeroShare's
   *My Transaction History*; buys (ON-CR), sells (ON-DR), bonus, IPO, FPO, rights and auction credits are
   recognised, other rows are listed as skipped. MeroShare has no prices, so you type the price for each
   BUY/SELL before saving (nothing is guessed). Rows you already recorded are unticked.
-- P/L is **before capital gains tax**.
 - **Risk check:** fixed rules in `nepse/risk.py → THRESHOLDS`. A flag is raised for one stock above 25%,
   one sector above 40%, fewer than 5 holdings, a holding down more than 20%, annual volatility above 30%,
   or a drawdown worse than −25%. Each flag adds points to a 0–100 score (Low < 25 ≤ Moderate < 50 ≤ High).
@@ -244,7 +261,7 @@ On macOS or Linux, use `source .venv/bin/activate` and `export ANTHROPIC_API_KEY
 python -m pytest -q
 ```
 
-191 tests (FIFO and fee/tax maths against hand-calculated examples, oversell protection, missing
+216 tests (FIFO and fee/tax maths against hand-calculated examples, oversell protection, missing
 prices, both price parsers, risk rules, AI-output validation, every page rendering, Nepali text, and -
 since Nov 28 - the front-end helpers, AA contrast of every text token, and render tests for every
 first-run, empty, error, no-price and no-API-key state). Front-end audit, plan and before/after
@@ -271,7 +288,8 @@ nepse/news.py              News download (robots.txt-checked), Claude tone class
 nepse/scenario.py          What-if shocks: validation + Python maths; Claude only parses the sentence and explains
 nepse/formatting.py        Rs. formatting with Nepali digit grouping (12,34,567)
 nepse/fees.py              Trade fee table and calculator (verify the rates)
-nepse/tax.py               Capital gains tax estimate (verify the rates)
+nepse/tax.py               Capital gains tax estimate: dated rate periods, per-sale netting (verify the rates)
+nepse/breakdown.py         Itemised BUY / SELL breakdowns with the formula behind every figure
 nepse/meroshare.py         MeroShare transaction-history import
 nepse/insights.py          Plain-language dashboard summary, trade preview, filters, stock detail, watchlist view
 nepse/history.py           Portfolio value over time from saved daily closes (never estimated)

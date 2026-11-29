@@ -8,7 +8,8 @@ Claude only explains numbers it is given.
                │
                ├── nepse/portfolio.py   FIFO cost, realized/unrealized P/L, summary, KPI ratios
                ├── nepse/risk.py        fixed-rule risk flags (THRESHOLDS) + score
-               ├── nepse/fees.py, tax.py  broker/SEBON/DP fees, CGT estimate (never subtracted)
+               ├── nepse/fees.py, tax.py  broker/SEBON/DP fees, CGT estimate (dated rates, netted per sale)
+               ├── nepse/breakdown.py   itemised BUY/SELL figures + formulas (no new maths)
                ├── nepse/history.py     portfolio value over time from saved closes only
                ├── nepse/insights.py    rule-based sentences, trade preview, filters, watchlist
                ├── nepse/scenario.py    what-if shocks (Python maths)
@@ -85,6 +86,6 @@ Old databases are upgraded in place: missing tables are created on open, existin
 
 ## Testing and demo
 
-`tests/` (191 tests, see VERIFICATION.md). `scripts/make_demo_db.py` builds an isolated
+`tests/` (216 tests, see VERIFICATION.md). `scripts/make_demo_db.py` builds an isolated
 `data/demo.db` from the sample trades plus previously downloaded market data; run it with
 `NEPSE_DB_PATH=data/demo.db`.

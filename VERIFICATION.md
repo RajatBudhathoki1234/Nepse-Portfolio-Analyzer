@@ -4,6 +4,28 @@ Final audit, 27 Nov 2026. Every result below was produced by a command run on th
 Windows 11, Python 3.12, Streamlit 1.67.0, pandas 2.3.3, plotly 7.2.0, anthropic 2.14.0. Nothing
 here is estimated; where something was not checked it says so.
 
+## 0a. Capital gains tax rules, 28 Nov 2026 (branch `review/manual-changes`)
+
+Same machine and versions. Details and the commit list: `docs/manual-changes-review.md`.
+
+| Rule | Hand check (locked in `tests/test_core.py`) |
+|---|---|
+| Long term = held **more than 365 days** | 2025-01-01 → 2026-01-01 = 365 days: short, 7.5% × 1,000 = **75**; 2026-01-02 = 366 days: long, 5% = **50** |
+| Rate period by sale date (resident individuals; **verify**) | profit 1,000: 16 Jul 2026 **75 / 50**; 17 Jul and 21 Sep 2026 **100 / 75**; 22 Sep 2026 **50 / 37.50** (short / long) |
+| A loss-making sale pays 0 | 120 NABIL @ 400 on 2026-11-27: lots −12,400.83, +3,982.92 (bonus), −1,039.08 → sale −9,457 → CGT **0** (the per-lot rule had charged 199.15) |
+| Profitable 3-lot sale | 120 NABIL @ 600, proceeds 71,726.60, profit 14,474.60; at 5% / 3.75%: 13,519.38 × 3.75% + 955.22 × 5% = **554.74**, net **13,919.86** (at 7.5% / 5%: 747.61) |
+| A loss in one holding period offsets the other | long +20,000, short −5,000 → 15,000 × 5% = **750** |
+| Losing lots offset winners in the same period; tax shared by profit | +3,000 +1,000 −2,000 → 2,000 × 7.5% = **150**, shared 112.50 / 37.50 / 0 |
+| No netting across sales | sale 1 −999.90 → 0; sale 2 +1,000 → **75** |
+| Settings override | short 10% on 1,000 → **100**; the old keys `cgt_short_pct` / `cgt_long_pct` (old 7.5 / 5 default pair) are ignored |
+| Tax subtracted once | report: total 18,130 before, **17,361.10** after est. CGT 768.90 |
+
+| Check | Result |
+|---|---|
+| Automated tests | **216 passed** (working copy and a fresh `git archive` copy without `data/` or a key) |
+| SQL statements per rerun, 13 pages (AppTest, 3 rounds interleaved with `a7a1c06`) | **54** (was 62 before the CGT override was read once per session); script time −0.2 % (noise) |
+| Headless Chrome: Transactions, Holdings, Settings, Dashboard, SELL preview × dark / light × 1440 / 390 px | no exceptions, no horizontal overflow; CGT columns visible before Notes at 1440 px |
+
 ## 0. Front-end pass, 28 Nov 2026 (UI only)
 
 Same machine and versions as below. Old code = commit `83a83d5`, new code = `5e0fdc7` (performance,
@@ -45,17 +67,17 @@ python -m pytest -q
 
 | Run | Result |
 |---|---|
-| Working copy | **191 passed** (≈25 s; 129 on 27 Nov) |
-| Fresh copy (`git archive` of the current commit, no `data/` folder, no API key) | **191 passed** (28 Nov) |
+| Working copy | **216 passed** (≈33 s, 28 Nov after the CGT rules; 191 after the front-end pass; 129 on 27 Nov) |
+| Fresh copy (`git archive` of the current commit, no `data/` folder, no API key) | **216 passed** (28 Nov) |
 
 | File | Tests | Covers |
 |---|---|---|
-| `tests/test_core.py` | 67 functions | FIFO, fees, CGT, dividends, oversell protection, missing prices, price-page parsers (saved HTML fixtures), MeroShare import, risk rules, scenario, rebalancing, statements, news validation, API-key lookup, Nepali translations (every UI string, same placeholders) |
+| `tests/test_core.py` | 81 functions (97 with parameters) | FIFO, fees, CGT (rate periods, 365-day rule, per-sale netting, override), BUY/SELL breakdowns, dividends, oversell protection, missing prices, price-page parsers (saved HTML fixtures), MeroShare import, risk rules, scenario, rebalancing, statements, news validation, API-key lookup, Nepali translations (every UI string, same placeholders) |
 | `tests/test_design.py` | 10 | design tokens, risk bands, gauge/meter, AI-section splitter, trading-session schedule, report contains only computed figures |
 | `tests/test_integration.py` | 6 | every `db.*` / `nepse.*` call in `app.py` exists with a matching signature; old databases upgrade without data loss; stale-module reload; duplicate news never re-sent to Claude |
 | `tests/test_ui_flows.py` | 4 (16 with parameters) | every page renders without an exception (AppTest), dashboard numbers + cache refresh after a write, scenario preset, settings persistence |
 | `tests/test_frontend.py` | 14 (29 with parameters) | onboarding steps, dashboard status sentence (hand-checked +3.82 %), Claude-error classifier, arrows, WCAG contrast of every text token in both modes, advisor-reply splitter, no Markdown headings |
-| `tests/test_frontend_ui.py` | 20 (33 with parameters) | AppTest render tests: get-started card (states, sample load, Nepali, Import tab), "—" not Rs. 0 without prices, every empty state's one primary action, refresh-failure and Claude-error states (401 stubbed, no network), no-key AI pages, advisor split, tables ("—", largest first), header sentence (+15.00 % hand check) |
+| `tests/test_frontend_ui.py` | 27 (41 with parameters) | AppTest render tests: BUY/SELL breakdowns (preview + selected row, English and Nepali), CGT rate settings + reset, Total P/L card without prices, get-started card (states, sample load, Nepali, Import tab), "—" not Rs. 0 without prices, every empty state's one primary action, refresh-failure and Claude-error states (401 stubbed, no network), no-key AI pages, advisor split, tables ("—", largest first), header sentence (+15.00 % hand check) |
 
 Tests never reach the real Claude API (`ANTHROPIC_API_KEY` is blanked; AI tests use fake clients).
 
@@ -81,6 +103,8 @@ Tests never reach the real Claude API (`ANTHROPIC_API_KEY` is blanked; AI tests 
 | Test | Hand-checked value |
 |---|---|
 | `test_core.py` NABIL FIFO case | realized 71,700 − 61,448 = **Rs. 10,252** |
+| CGT rules (see section 0a) | 365 / 366 days; rate periods; loss sale **0**; 3-lot sale **554.74**; offset **750**; shared **112.50 / 37.50** |
+| `test_frontend_ui.py` SELL breakdown | 40 NABIL @ 650: fees **122.50**, profit **+5,877.50**, CGT 7.5% **440.81**, net **+5,436.69**, return **27.18%** |
 | `test_core.py::test_kpi_figures_hand_checked` | money in 60,100; total return 8,900 ÷ 60,100 = **14.81%**; day change +900 ÷ 68,100 = **1.32%** |
 | `test_ui_flows.py` dashboard | invested **60,000**; total P/L **+9,000**; return **+15.00%**; today **+Rs. 900** |
 | `test_ui_flows.py` scenario preset | 69,000 × 0.9 = **62,100**; unrealized 62,100 − 60,000 = **+2,100** |
@@ -89,8 +113,10 @@ Tests never reach the real Claude API (`ANTHROPIC_API_KEY` is blanked; AI tests 
 | statements (figures in '000) | margin 150 ÷ 1,000 = **15%** (prev 12.5%); revenue growth 25%; profit growth 50%; D/E 9.0 |
 | rebalancing | sell 33 AAA = 19,800 (fees 99.25); buys scaled to 15 BBB + 148 CCC; cash left **278.37** |
 
-Fee and CGT **rates** are the app's built-in table (`nepse/fees.py`, `nepse/tax.py`). They are not
-verified against the current SEBON/IRD rules; the UI says so wherever fees or tax appear.
+Fee and CGT **rates** are the app's built-in tables (`nepse/fees.py`, `nepse/tax.py`). The CGT rate
+periods were supplied by the investor from the budget and the Nepal Gazette; the app has not checked
+them against the published text, and the 17 Jul 2026 start of the 2083/84 period is an assumption for
+"mid-July". The UI says "verify" wherever fees or tax appear.
 
 ## 3. AI grounding, guardrails and errors
 
@@ -153,7 +179,7 @@ several in light; no horizontal page overflow at any size. Header buttons hit-te
 ## 9. How to repeat this verification
 
 ```powershell
-python -m pytest -q                                   # 191 tests
+python -m pytest -q                                   # 216 tests
 python scripts/make_demo_db.py                        # isolated demo database
 $env:NEPSE_DB_PATH = "data/demo.db"; streamlit run app.py
 ```

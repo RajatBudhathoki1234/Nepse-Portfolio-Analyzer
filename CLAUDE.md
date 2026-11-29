@@ -24,7 +24,12 @@ portfolio at once.
 - `nepse/reports.py` - portfolio report (Markdown) from computed figures only
 - `nepse/formatting.py` - Rs. display formatting (Nepali digit grouping)
 - `nepse/fees.py` - broker commission / SEBON / DP fee table (rates must be verified by the user)
-- `nepse/tax.py` - capital gains tax estimate (rates must be verified; never subtracted from P/L)
+- `nepse/tax.py` - capital gains tax estimate: dated rate periods for resident individuals picked by the
+  sale date (rates must be verified; Settings can override them), long term = held MORE than 365 days,
+  gains and losses netted within each sale (a loss-making sale pays 0; no netting across sales).
+  Headline P/L figures stay after fees and before tax; the tax is subtracted once, only in figures
+  labelled net / after est. CGT
+- `nepse/breakdown.py` - itemised BUY/SELL breakdowns (formulas) from the FIFO results; no new maths
 - `nepse/meroshare.py` - MeroShare transaction-history CSV import (no prices; user fills them)
 - `nepse/insights.py` - rule-based dashboard sentences, add-trade preview, filters, stock detail, watchlist
 - `nepse/history.py` - portfolio value over time from saved daily closes (days without a real price are skipped)
