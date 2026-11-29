@@ -232,7 +232,7 @@ class TradePreview:
 def trade_preview(tx: pd.DataFrame, side: str, symbol: str, trade_date, units: float,
                   price: float, typed_fees: float = 0.0, auto_fees: bool = True, ui=EN,
                   rates: dict | None = None) -> TradePreview:
-    """What saving this trade would do. `rates` = CGT rates (default tax.CGT_RATES)."""
+    """What saving this trade would do. `rates` = optional CGT override from Settings."""
     side, symbol = side.upper(), (symbol or "").strip().upper()
     held = portfolio.held_units(tx, symbol, on=trade_date) if symbol else 0.0
     p = TradePreview(side=side, held=held)

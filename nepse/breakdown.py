@@ -17,7 +17,7 @@ import pandas as pd
 
 from nepse import fees as fee_rules
 from nepse.i18n import UI
-from nepse.tax import TERMS
+from nepse.tax import OVERRIDE_LABEL, TERMS
 
 EN = UI("en")
 PAISA = 0.005   # stored fees within half a paisa of the rate table are treated as auto-calculated
@@ -125,6 +125,11 @@ def _cgt_steps(ui: UI, sale: dict, lots: pd.DataFrame, cgt: float) -> list[str]:
     rate = {t: float(sale.get(f"rate_{t}") or 0) for t in TERMS}
     present = [t for t in TERMS if not lots.empty and (lots["term"] == t).any()]
     out = []
+    if sale.get("rate_period"):
+        own = str(sale.get("rate_own") or "").split(",")
+        r = {t: _rate(ui, rate[t]) + (f" ({ui.T(OVERRIDE_LABEL)})" if f"{t}_term" in own else "") for t in TERMS}
+        out.append(ui.T("Rates for a sale on {d}: {period} - held 365 days or less {s}, more than 365 days {l}").format(
+            d=ui.date(sale.get("date")), period=ui.T(sale["rate_period"]), s=r["short"], l=r["long"]))
     for t in present:
         parts = lots.loc[lots["term"] == t, "lot_pl"]
         if len(parts) > 1:

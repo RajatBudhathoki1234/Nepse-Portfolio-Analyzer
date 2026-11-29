@@ -324,6 +324,7 @@ def test_sell_preview_shows_hand_checked_breakdown(make):
     assert rows["Return (after est. CGT)"] == "+27.18%"
     steps = "\n".join(m.value for m in at.markdown)
     assert "held 151 days → short term, rate 7.5%" in steps
+    assert "Rates for a sale on 2025-06-10: Until 16 Jul 2026 - held 365 days or less 7.5%, more than 365 days 5%" in steps
     assert not at.warning
 
 
@@ -372,17 +373,24 @@ def test_settings_cgt_rates_are_saved_used_and_reset_without_warning(make, monke
     warned = []
     monkeypatch.setattr(policies._LOGGER, "warning", lambda msg, *a, **k: warned.append(str(msg)))
     at = run("page_settings")
-    [n for n in at.number_input if n.key == "set_cgt_short_pct"][0].set_value(10.0).run()
-    assert db.get_setting("cgt_short_pct") == "10.0"
-    [b for b in at.button if b.key == "set_cgt_reset"][0].click().run()
+    boxes = {n.key: n for n in at.number_input if "cgt" in n.key}
+    assert {k: b.value for k, b in boxes.items()} == {"set_cgt_override_short_pct": None,
+                                                       "set_cgt_override_long_pct": None}  # dated rates
+    assert _btn(at, "set_cgt_reset").disabled
+    periods = [t.value for t in at.table if "Sale dates" in t.value.columns][0]
+    assert list(periods["365 days or less"]) == ["7.5%", "10%", "5%"]
+    assert list(periods["More than 365 days"]) == ["5%", "7.5%", "3.75%"]
+    boxes["set_cgt_override_short_pct"].set_value(10.0).run()
+    assert db.get_setting("cgt_override_short_pct") == "10.0"
+    _btn(at, "set_cgt_reset").click().run()
     assert {n.key: n.value for n in at.number_input if "cgt" in n.key} == {
-        "set_cgt_short_pct": 7.5, "set_cgt_long_pct": 5.0}
-    assert db.get_setting("cgt_short_pct") == "7.5" and not at.exception
-    [n for n in at.number_input if n.key == "set_cgt_long_pct"][0].set_value(2.5).run()   # still editable
-    assert db.get_setting("cgt_long_pct") == "2.5"
+        "set_cgt_override_short_pct": None, "set_cgt_override_long_pct": None}
+    assert db.get_setting("cgt_override_short_pct") == "" and not at.exception
+    [n for n in at.number_input if n.key == "set_cgt_override_long_pct"][0].set_value(2.5).run()   # still editable
+    assert db.get_setting("cgt_override_long_pct") == "2.5"
     assert not [w for w in warned if "Session State API" in w], warned
-    # 10% short term on the 5,877.50 profit = 587.75 (used by every page through the cached state)
-    db.set_setting("cgt_short_pct", "10")
+    # an own short-term rate of 10% on the 5,877.50 profit = 587.75 (used by every page through the cached state)
+    db.set_setting("cgt_override_short_pct", "10")
     at = run("page_holdings")
     realized = [d.value for d in at.dataframe if "net_realized_pl" in d.value.columns][0]
     assert realized.iloc[0]["est_cgt"] == pytest.approx(587.75)

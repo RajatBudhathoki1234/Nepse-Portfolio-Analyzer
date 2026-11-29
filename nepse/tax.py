@@ -1,8 +1,11 @@
 """Capital gains tax (CGT) ESTIMATE for an individual investor's listed-share sales.
 
-!! VERIFY THESE RATES !!  Entered from the developer's knowledge, not downloaded. The
-Finance Act can change them every budget. The defaults below can be changed on the Settings
-page (saved as `cgt_short_pct` / `cgt_long_pct`); check them against your broker bills.
+!! VERIFY THESE RATES !!  Typed in by hand (from the investor's reading of the budget and the
+Nepal Gazette), not downloaded. The Finance Act and Gazette notices can change them at any time.
+Rates are stored as dated periods (RATE_PERIODS) for resident individuals, and each sale uses the
+period that contains its sale date. On the Settings page you can enter your own rates instead
+(saved as `cgt_override_short_pct` / `cgt_override_long_pct`); they then apply to EVERY sale.
+Check them against your broker bills.
 
 How the estimate works (kept simple on purpose, so it can be checked by hand):
   * A sale takes units from its purchase lots First-In-First-Out (nepse/portfolio.py).
@@ -28,20 +31,40 @@ real figure can differ. The app always labels it an estimate.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pandas as pd
 
 CGT_NOTE = ("Estimated with built-in rates (nepse/tax.py) - your broker's figure uses WACC cost "
             "and may differ.")
 
-CGT_RATES = {
-    "short_term": 0.075,   # held 365 days or less
-    "long_term": 0.05,     # held more than 365 days
-}
+
+
+@dataclass(frozen=True)
+class RatePeriod:
+    """CGT rates for sales dated start..end (inclusive; None = open-ended)."""
+    start: str | None
+    end: str | None
+    short_term: float      # held 365 days or less
+    long_term: float       # held more than 365 days
+    label: str             # shown in the breakdown and on Settings (translated in i18n_ne)
+
+
+# Resident individuals, listed shares. VERIFY: the change in mid-July 2026 is taken as the start of
+# fiscal year 2083/84 (1 Shrawan 2083, assumed to be 17 Jul 2026) - check the budget's effective date.
+RATE_PERIODS = (
+    RatePeriod(None, "2026-07-16", 0.075, 0.05, "Until 16 Jul 2026"),
+    RatePeriod("2026-07-17", "2026-09-21", 0.10, 0.075, "17 Jul - 21 Sep 2026 (2083/84 budget)"),
+    RatePeriod("2026-09-22", None, 0.05, 0.0375, "From 22 Sep 2026 (Nepal Gazette)"),
+)
 LONG_TERM_AFTER_DAYS = 365   # long term = held MORE than this many days
 MAX_RATE = 0.5             # a rate above 50% is treated as a typing mistake
 
-# Settings keys (stored as percentages, e.g. "7.5").
-SETTING_KEYS = {"short_term": "cgt_short_pct", "long_term": "cgt_long_pct"}
+# Settings keys for the optional override (percentages, e.g. "5"; empty = use RATE_PERIODS).
+# New names on purpose: the earlier `cgt_short_pct` / `cgt_long_pct` held the old single default
+# pair (7.5 / 5) and must not silently replace the dated rates.
+SETTING_KEYS = {"short_term": "cgt_override_short_pct", "long_term": "cgt_override_long_pct"}
+OVERRIDE_LABEL = "your own rate (Settings)"
 
 
 def long_term_from(buy_date) -> pd.Timestamp:
@@ -94,21 +117,38 @@ def sale_cgt(lot_gains: list[float], lot_terms: list[str], rates: dict) -> tuple
     return cgt, per_lot, detail
 
 
+def period_for(sale_date) -> RatePeriod:
+    """The rate period that contains `sale_date`."""
+    d = pd.Timestamp(sale_date).normalize()
+    for p in RATE_PERIODS:
+        if (p.start is None or d >= pd.Timestamp(p.start)) and (p.end is None or d <= pd.Timestamp(p.end)):
+            return p
+    raise ValueError(f"no CGT rate period covers {d.date()}")   # RATE_PERIODS must have no gaps
+
+
 def check_rates(rates: dict | None) -> dict:
-    """Valid {"short_term", "long_term"} rates (fractions); missing/invalid ones use the defaults."""
-    out = dict(CGT_RATES)
+    """The valid entries of an override {"short_term"?, "long_term"?} (fractions, 0-50%)."""
+    out = {}
     for k, v in (rates or {}).items():
         try:
             v = float(v)
         except (TypeError, ValueError):
             continue
-        if k in out and 0 <= v <= MAX_RATE:
+        if k in ("short_term", "long_term") and 0 <= v <= MAX_RATE:
             out[k] = v
     return out
 
 
-def rates_from_settings(get_setting) -> dict:
-    """Rates from saved settings (percent strings), e.g. rates_from_settings(db.get_setting)."""
+def rates_for(sale_date, overrides: dict | None = None) -> tuple[dict, RatePeriod, list[str]]:
+    """Rates for a sale: (rates, its period, which keys came from the Settings override)."""
+    p = period_for(sale_date)
+    own = check_rates(overrides)
+    rates = {"short_term": p.short_term, "long_term": p.long_term, **own}
+    return rates, p, sorted(own)
+
+
+def overrides_from_settings(get_setting) -> dict:
+    """The Settings override (percent strings; empty = none), e.g. overrides_from_settings(db.get_setting)."""
     raw = {}
     for k, key in SETTING_KEYS.items():
         try:

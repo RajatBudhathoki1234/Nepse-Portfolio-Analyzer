@@ -968,8 +968,6 @@ NE.update({
     "Selling amount: {u} units × {p} = {x}": "बिक्री रकम: {u} कित्ता × {p} = {x}",
     "Share of proceeds": "बिक्री रकमको भाग",
     "Short term": "अल्पकालीन",
-    "Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT when the sale as a whole makes a loss or breaks even.":
-        "अल्पकालीन (३६५ दिन वा कम राखेको): {s}। दीर्घकालीन (३६५ दिनभन्दा बढी राखेको): {l}। पूरै बिक्रीमा नोक्सान वा बराबर भए CGT लाग्दैन।",
     "Showing {a} of {b} · select a row to see its breakdown or delete it":
         "{b} मध्ये {a} देखाइएको · विवरण हेर्न वा मेटाउन एउटा पङ्क्ति छान्नुहोस्",
     "Sold": "बेचेको",
@@ -983,13 +981,9 @@ NE.update({
     "Unrealized {u} + realized {r} + dividends {d}, after fees and before tax. Estimated capital gains tax on sales: {x}; after it: {n}.":
         "अप्राप्त {u} + प्राप्त {r} + लाभांश {d}, शुल्कपछि र कर अघि। बिक्रीमा अनुमानित पुँजीगत लाभ कर: {x}; त्यसपछि: {n}।",
     "Use built-in rates": "एपकै दर प्रयोग गर्नुहोस्",
-    "Used for every CGT estimate in the app: worked out per purchase lot, only on profit, never on a loss or break-even. Check the rates against your broker bill; the Finance Act can change them.":
-        "एपका सबै CGT अनुमानमा प्रयोग हुन्छ: हरेक खरिद लट अनुसार, नाफामा मात्र, नोक्सान वा बराबरमा कहिल्यै होइन। दरहरू आफ्नो ब्रोकर बिलसँग मिलाउनुहोस्; आर्थिक ऐनले यी बदल्न सक्छ।",
     "View calculation breakdown": "हिसाबको विस्तृत विवरण हेर्नुहोस्",
     "long term": "दीर्घकालीन",
     "short term": "अल्पकालीन",
-    "{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Gains and losses within a sale are netted first; a sale with an overall loss pays nothing.":
-        "३६५ दिन वा कम राखेको सेयरको नाफामा {s}, ३६५ दिनभन्दा बढी राखेकोमा {l}। एउटै बिक्रीभित्रका नाफा र नोक्सान पहिले मिलाइन्छ; समग्रमा नोक्सान भएको बिक्रीमा केही लाग्दैन।",
     "{what} {sym} on {d}": "{d} मा {what} {sym}",
 })
 
@@ -1008,4 +1002,29 @@ NE.update({
         "{loss} नोक्सान {a} लाई {gain} नाफा {b} सँग मिलाइयो, करयोग्य बाँकी {x}",
     "Gains and losses of all lots in this sale are added up before the tax; a loss is not carried to other sales.":
         "कर अघि यो बिक्रीका सबै लटको नाफा र नोक्सान जोडिन्छ; नोक्सान अरू बिक्रीमा सारिँदैन।",
+})
+
+# ---- Nov 28: dated CGT rate periods
+NE.update({
+    "Until 16 Jul 2026": "१६ जुलाई २०२६ सम्म",
+    "17 Jul - 21 Sep 2026 (2083/84 budget)": "१७ जुलाई - २१ सेप्टेम्बर २०२६ (२०८३/८४ को बजेट)",
+    "From 22 Sep 2026 (Nepal Gazette)": "२२ सेप्टेम्बर २०२६ देखि (नेपाल राजपत्र)",
+    "your own rate (Settings)": "तपाईंको आफ्नै दर (सेटिङ)",
+    "Rates for a sale on {d}: {period} - held 365 days or less {s}, more than 365 days {l}":
+        "{d} को बिक्रीको दर: {period} - ३६५ दिन वा कम राखेको {s}, ३६५ दिनभन्दा बढी {l}",
+    "Short term = held 365 days or less, long term = held more than 365 days. The rates depend on the sale date (see Settings). No CGT when the sale as a whole makes a loss or breaks even.":
+        "अल्पकालीन = ३६५ दिन वा कम राखेको, दीर्घकालीन = ३६५ दिनभन्दा बढी राखेको। दर बिक्री मितिमा भर पर्छ (सेटिङ हेर्नुहोस्)। पूरै बिक्रीमा नोक्सान वा बराबर भए CGT लाग्दैन।",
+    "Rate by holding period (365 days or less / more than 365 days) and by the sale date's rate period (Settings). Gains and losses within a sale are netted first; a sale with an overall loss pays nothing.":
+        "राखेको अवधि (३६५ दिन वा कम / ३६५ दिनभन्दा बढी) र बिक्री मितिको दर अवधि (सेटिङ) अनुसारको दर। एउटै बिक्रीभित्रका नाफा र नोक्सान पहिले मिलाइन्छ; समग्रमा नोक्सान भएको बिक्रीमा केही लाग्दैन।",
+    "Built-in rates for resident individuals. Each sale uses the period that contains its sale date. They were typed in by hand - verify them against the Nepal Gazette and your broker bill.":
+        "बासिन्दा व्यक्तिका लागि एपकै दर। हरेक बिक्रीमा त्यसको बिक्री मिति पर्ने अवधिको दर लाग्छ। यी हातले राखिएका हुन् - नेपाल राजपत्र र ब्रोकर बिलसँग मिलाउनुहोस्।",
+    "Sale dates": "बिक्री मिति",
+    "today": "आज",
+    "365 days or less": "३६५ दिन वा कम",
+    "More than 365 days": "३६५ दिनभन्दा बढी",
+    "Capital gains tax rates by sale date": "बिक्री मिति अनुसार पुँजीगत लाभ कर दर",
+    "Your own rates (optional)": "तपाईंको आफ्नै दर (ऐच्छिक)",
+    "Dated rates": "मिति अनुसारको दर",
+    "Leave empty to use the dated rates above. A rate you enter here replaces the built-in rate for every sale, old and new. CGT is worked out per sale: gains and losses of its lots are added up first, and a sale with an overall loss pays nothing.":
+        "माथिको मिति अनुसारको दर प्रयोग गर्न खाली छोड्नुहोस्। यहाँ राखेको दरले पुराना र नयाँ सबै बिक्रीमा एपकै दरलाई बदल्छ। CGT हरेक बिक्री अनुसार निकालिन्छ: त्यसका लटको नाफा र नोक्सान पहिले जोडिन्छ, र समग्रमा नोक्सान भएको बिक्रीमा केही लाग्दैन।",
 })

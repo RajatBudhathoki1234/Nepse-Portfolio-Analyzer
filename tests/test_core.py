@@ -397,14 +397,41 @@ def test_loss_and_break_even_sales_pay_no_cgt():
         assert r["est_cgt"] == 0 and r["net_realized_pl"] == r["realized_pl"]
 
 
-def test_configured_cgt_rates_are_used_and_bad_ones_ignored():
+def test_settings_override_replaces_the_dated_rates_and_bad_values_are_ignored():
     from nepse import tax
     tx = tx_frame([(1, "2025-01-01", "NABIL", "BUY", 10, 100, 0), (2, "2025-02-01", "NABIL", "SELL", 10, 200, 0)])
     r = portfolio.compute_positions(tx, {"short_term": 0.10}).realized.iloc[0]
-    assert r["est_cgt"] == pytest.approx(100)              # 1,000 x 10%
-    assert tax.check_rates({"short_term": 7.5, "long_term": "x"}) == tax.CGT_RATES   # 750% / text rejected
-    saved = {"cgt_short_pct": "10", "cgt_long_pct": "2.5"}
-    assert tax.rates_from_settings(lambda k, d=None: saved.get(k, d)) == {"short_term": 0.10, "long_term": 0.025}
+    assert r["est_cgt"] == pytest.approx(100)              # 1,000 x 10% (the period's 7.5% replaced)
+    assert r["rate_own"] == "short_term" and r["rate_long"] == 0.05
+    assert tax.check_rates({"short_term": 7.5, "long_term": "x"}) == {}   # 750% / text rejected
+    saved = {"cgt_override_short_pct": "10", "cgt_override_long_pct": ""}
+    assert tax.overrides_from_settings(lambda k, d=None: saved.get(k, d)) == {"short_term": 0.10}
+    old = {"cgt_short_pct": "7.5", "cgt_long_pct": "5.0"}     # the earlier keys held the old defaults
+    assert tax.overrides_from_settings(lambda k, d=None: old.get(k, d)) == {}
+
+
+@pytest.mark.parametrize("sold,short_cgt,long_cgt,label", [
+    ("2026-07-16", 75.0, 50.0, "Until 16 Jul 2026"),                          # 7.5% / 5%
+    ("2026-07-17", 100.0, 75.0, "17 Jul - 21 Sep 2026 (2083/84 budget)"),     # 10% / 7.5%
+    ("2026-09-21", 100.0, 75.0, "17 Jul - 21 Sep 2026 (2083/84 budget)"),
+    ("2026-09-22", 50.0, 37.5, "From 22 Sep 2026 (Nepal Gazette)"),           # 5% / 3.75%
+])
+def test_rate_period_is_picked_by_the_sale_date(sold, short_cgt, long_cgt, label):
+    """Profit 1,000 on each sale (10 bought @ 100, sold @ 200, no fees): CGT = 1,000 x rate.
+    Short-term lot bought 2026-06-01; long-term lot bought 2025-01-01 (> 365 days on every date)."""
+    for bought, cgt in (("2026-06-01", short_cgt), ("2025-01-01", long_cgt)):
+        r = portfolio.compute_positions(tx_frame([(1, bought, "NTC", "BUY", 10, 100, 0),
+                                                  (2, sold, "NTC", "SELL", 10, 200, 0)])).realized.iloc[0]
+        assert r["est_cgt"] == pytest.approx(cgt) and r["rate_period"] == label
+
+
+def test_profitable_three_lot_sale_at_the_gazette_rates():
+    """The same 120 NABIL @ 600 sale on 2026-11-27 at the rates from 22 Sep 2026 (5% / 3.75%):
+    long 7,542.17 + 5,977.22 = 13,519.38 x 3.75% = 506.98; short 955.22 x 5% = 47.76;
+    CGT 554.74; net 14,474.60 - 554.74 = 13,919.86."""
+    r = portfolio.compute_positions(_nabil_sale(600, 273.40)).realized.iloc[0]
+    assert r["rate_period"] == "From 22 Sep 2026 (Nepal Gazette)"
+    assert r["est_cgt"] == pytest.approx(554.74) and r["net_realized_pl"] == pytest.approx(13_919.86)
 
 
 def test_saved_fees_split_only_when_they_match_the_rate_table():
@@ -657,7 +684,7 @@ def _ui_strings():
     sectors = ["Unassigned", "Commercial Banks", "Development Banks", "Finance", "Microfinance",
                "Life Insurance", "Non-Life Insurance", "Hydropower", "Manufacturing & Processing",
                "Hotels & Tourism", "Trading", "Investment", "Mutual Fund", "Others"]
-    return out | {fees.RATES_NOTE, tax.CGT_NOTE, *sectors,
+    return out | {fees.RATES_NOTE, tax.CGT_NOTE, tax.OVERRIDE_LABEL, *(p.label for p in tax.RATE_PERIODS), *sectors,
                   "Since the previous close your holdings are up {x}.",
                   "Since the previous close your holdings are down {x}."}
 

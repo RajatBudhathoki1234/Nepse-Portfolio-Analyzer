@@ -499,7 +499,7 @@ def _download_symbol(sym: str, days: int) -> bool:
 def _load_state(db_path: str, version: tuple):  # noqa: ARG001 - version is the cache key
     """Portfolio state, recomputed only when the database changes (see PortfolioDB.data_version)."""
     tx = db.transactions()
-    res = portfolio.compute_positions(tx, tax.rates_from_settings(db.get_setting))   # rates from Settings
+    res = portfolio.compute_positions(tx, tax.overrides_from_settings(db.get_setting))   # own rates from Settings, if any
     prices = db.latest_prices()
     sectors = db.sectors()
     valued = portfolio.value_holdings(res.holdings, prices, sectors, res.dividends)
@@ -1106,8 +1106,8 @@ TERM_LABEL = {"short": T("Short term"), "long": T("Long term")}
 
 
 def cgt_rates() -> dict:
-    """CGT rates in use (Settings page, defaults from nepse/tax.py)."""
-    return tax.rates_from_settings(db.get_setting)
+    """The optional CGT override from Settings ({} = the dated rates in nepse/tax.py)."""
+    return tax.overrides_from_settings(db.get_setting)
 
 
 def rate_text(r: float) -> str:
@@ -1139,8 +1139,8 @@ def show_breakdown(b, key: str) -> None:
         for note in b.notes:
             st.caption(note)
         if b.side == "SELL":
-            st.caption(T("Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT when the sale as a whole makes a loss or breaks even.").format(
-                s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"])) + " " + T(tax.CGT_NOTE))
+            st.caption(T("Short term = held 365 days or less, long term = held more than 365 days. The rates depend on the sale date (see Settings). No CGT when the sale as a whole makes a loss or breaks even.")
+                       + " " + T(tax.CGT_NOTE))
         st.caption(T(fees.RATES_NOTE))
 
 
@@ -1655,8 +1655,7 @@ def page_holdings():
                     "date": date_col(T("Date")), "symbol": T("Symbol"), "units": T("Units"), "sell_price": T("Sell price"),
                     "proceeds": T("Proceeds"), "cost_basis": T("Cost"), "realized_pl": T("Realized P/L"),
                     "realized_pct": T("Realized %"),
-                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Gains and losses within a sale are netted first; a sale with an overall loss pays nothing.").format(
-                        s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"]))),
+                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("Rate by holding period (365 days or less / more than 365 days) and by the sale date's rate period (Settings). Gains and losses within a sale are netted first; a sale with an overall loss pays nothing.")),
                     "net_realized_pl": st.column_config.Column(T("Net P/L"), help=T("Realized P/L minus the estimated CGT.")),
                     "net_pct": T("Net %"),
                 })
@@ -2801,11 +2800,16 @@ def _pref(widget_key: str, setting: str, state_key: str | None = None) -> None:
         st.session_state[state_key] = v
 
 
+def _save_cgt_override(widget_key: str, setting: str) -> None:
+    """Number-input callback: an empty box removes that override (back to the dated rates)."""
+    v = st.session_state[widget_key]
+    db.set_setting(setting, "" if v is None else str(v))
+
+
 def _reset_cgt_rates() -> None:
-    """Button callback: back to the built-in CGT rates (nepse/tax.py)."""
-    for k, key in tax.SETTING_KEYS.items():
-        pct_value = round(tax.CGT_RATES[k] * 100, 4)
-        db.set_setting(key, str(pct_value))
+    """Button callback: remove your own rates, so every sale uses the dated rates (nepse/tax.py)."""
+    for key in tax.SETTING_KEYS.values():
+        db.set_setting(key, "")
         # Drop the widget's state so it is rebuilt from the saved value; writing it here as well as
         # passing value= to number_input makes Streamlit warn on every reset.
         st.session_state.pop(f"set_{key}", None)
@@ -2862,17 +2866,25 @@ def page_settings():
             price_status()
         with card():
             card_head(T("Capital gains tax (estimate)"), ":material/account_balance:")
-            rates = cgt_rates()
+            st.caption(T("Built-in rates for resident individuals. Each sale uses the period that contains its sale date. They were typed in by hand - verify them against the Nepal Gazette and your broker bill."))
+            today_period = tax.period_for(date.today())
+            st.table(pd.DataFrame([{
+                T("Sale dates"): T(p.label) + (" · " + T("today") if p == today_period else ""),
+                T("365 days or less"): rate_text(p.short_term), T("More than 365 days"): rate_text(p.long_term)}
+                for p in tax.RATE_PERIODS]), hide_index=True, border="horizontal",
+                alt=T("Capital gains tax rates by sale date"))
+            own = cgt_rates()
+            st.markdown("**" + T("Your own rates (optional)") + "**")
             c = st.columns(2)
             for col, k, label in ((c[0], "short_term", T("Held 365 days or less (%)")),
                                   (c[1], "long_term", T("Held more than 365 days (%)"))):
                 key = tax.SETTING_KEYS[k]
                 col.number_input(label, min_value=0.0, max_value=tax.MAX_RATE * 100, step=0.5, format="%.2f",
-                                 value=round(rates[k] * 100, 4), key=f"set_{key}",
-                                 on_change=_pref, args=(f"set_{key}", key))
-            st.caption(T("Used for every CGT estimate in the app: worked out per purchase lot, only on profit, never on a loss or break-even. Check the rates against your broker bill; the Finance Act can change them."))
+                                 value=round(own[k] * 100, 4) if k in own else None, key=f"set_{key}",
+                                 placeholder=T("Dated rates"), on_change=_save_cgt_override, args=(f"set_{key}", key))
+            st.caption(T("Leave empty to use the dated rates above. A rate you enter here replaces the built-in rate for every sale, old and new. CGT is worked out per sale: gains and losses of its lots are added up first, and a sale with an overall loss pays nothing."))
             st.button(T("Use built-in rates"), icon=":material/restart_alt:", on_click=_reset_cgt_rates,
-                      key="set_cgt_reset")
+                      key="set_cgt_reset", disabled=not own)
         with card():
             card_head(T("Appearance"), ":material/contrast:")
             st.caption(T("Light or dark: open the ⋮ menu at the top right and choose System, Light or Dark. Dark is the designed default; System follows your device."))

@@ -42,8 +42,9 @@ EPS = 1e-9
 
 
 def compute_positions(tx: pd.DataFrame, rates: dict | None = None) -> PortfolioResult:
-    """FIFO positions. `rates` = CGT rates {"short_term", "long_term"} (default tax.CGT_RATES)."""
-    rates = tax.check_rates(rates)
+    """FIFO positions. `rates` = optional CGT override {"short_term"?, "long_term"?} from Settings;
+    otherwise each sale uses the rate period of its sale date (tax.RATE_PERIODS)."""
+    overrides = tax.check_rates(rates)
     lots: dict[str, deque[Lot]] = defaultdict(deque)
     realized_rows, dividend_rows, sale_lot_rows, errors = [], [], [], []
 
@@ -84,6 +85,7 @@ def compute_positions(tx: pd.DataFrame, rates: dict | None = None) -> PortfolioR
             tx_id = int(r.id) if hasattr(r, "id") and not pd.isna(r.id) else None
             remaining, cost_removed = units, 0.0
             this_sale = []                       # this sale's lots, for the CGT estimate
+            rates, period, own = tax.rates_for(r.trade_date, overrides)
             while remaining > EPS:
                 lot = lots[sym][0]
                 take = min(lot.units, remaining)
@@ -117,6 +119,7 @@ def compute_positions(tx: pd.DataFrame, rates: dict | None = None) -> PortfolioR
                 "gain_short": d["net_short"], "gain_long": d["net_long"],
                 "taxable_short": d["taxable_short"], "taxable_long": d["taxable_long"],
                 "rate_short": rates["short_term"], "rate_long": rates["long_term"],
+                "rate_period": period.label, "rate_own": ",".join(own),
                 "est_cgt": cgt,
                 "net_proceeds": proceeds - cgt,
                 "net_realized_pl": pl - cgt,
@@ -221,7 +224,7 @@ def _empty_holdings() -> pd.DataFrame:
 
 REALIZED_COLUMNS = ["date", "symbol", "units", "sell_price", "proceeds", "cost_basis", "realized_pl",
                     "realized_pct", "gain_short", "gain_long", "taxable_short", "taxable_long",
-                    "rate_short", "rate_long", "est_cgt", "net_proceeds",
+                    "rate_short", "rate_long", "rate_period", "rate_own", "est_cgt", "net_proceeds",
                     "net_realized_pl", "net_pct", "tx_id", "sell_amount", "sell_fees"]
 
 
