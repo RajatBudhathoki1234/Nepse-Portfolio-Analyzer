@@ -17,6 +17,7 @@ import pandas as pd
 
 from nepse import fees as fee_rules
 from nepse.i18n import UI
+from nepse.tax import TERMS
 
 EN = UI("en")
 PAISA = 0.005   # stored fees within half a paisa of the rate table are treated as auto-calculated
@@ -113,6 +114,41 @@ def buy_breakdown(units: float, price: float, fees_total: float,
     return b
 
 
+def _cgt_steps(ui: UI, sale: dict, lots: pd.DataFrame, cgt: float) -> list[str]:
+    """How the sale's CGT follows from its lots: net per holding period, then the sale total."""
+    m = lambda x: ui.npr(x, 2)   # noqa: E731
+    ms = lambda x: ui.npr(x, 2, sign=True)   # noqa: E731
+    names = {"short": ui.T("Short-term lots"), "long": ui.T("Long-term lots")}
+    term_name = {"short": ui.T("short term"), "long": ui.T("long term")}
+    net = {t: float(sale.get(f"gain_{t}") or 0) for t in TERMS}
+    taxable = {t: float(sale.get(f"taxable_{t}") or 0) for t in TERMS}
+    rate = {t: float(sale.get(f"rate_{t}") or 0) for t in TERMS}
+    present = [t for t in TERMS if not lots.empty and (lots["term"] == t).any()]
+    out = []
+    for t in present:
+        parts = lots.loc[lots["term"] == t, "lot_pl"]
+        if len(parts) > 1:
+            out.append(ui.T("{name}: {parts} = {x}").format(name=names[t], parts=" ".join(ms(g) for g in parts),
+                                                           x=ms(net[t])))
+        else:
+            out.append(ui.T("{name}: {x}").format(name=names[t], x=ms(net[t])))
+    total = net["short"] + net["long"]
+    if len(present) > 1:
+        out.append(ui.T("Sale total: {s} {l} = {x}").format(s=ms(net["short"]), l=ms(net["long"]), x=ms(total)))
+    if total <= 0:
+        out.append(ui.T("The sale as a whole made a loss or broke even, so the estimated CGT is {x}").format(x=m(0)))
+        return out
+    loser = [t for t in present if net[t] < 0]
+    if loser:
+        winner = "long" if loser[0] == "short" else "short"
+        out.append(ui.T("The {loss} loss {a} is set against the {gain} profit {b}, leaving {x} taxable").format(
+            loss=term_name[loser[0]], a=ms(net[loser[0]]), gain=term_name[winner], b=ms(net[winner]),
+            x=m(taxable[winner])))
+    parts = [f"{m(taxable[t])} × {_rate(ui, rate[t])}" for t in TERMS if taxable[t] > 0]
+    out.append(ui.T("Est. CGT: {parts} = {x}").format(parts=" + ".join(parts), x=m(cgt)))
+    return out
+
+
 def sell_breakdown(sale: dict, sale_lots: pd.DataFrame, fb: fee_rules.FeeBreakdown | None = None,
                    ui: UI = EN) -> Breakdown:
     """`sale` = one row of PortfolioResult.realized; `sale_lots` = its rows of PortfolioResult.sale_lots."""
@@ -156,17 +192,10 @@ def sell_breakdown(sale: dict, sale_lots: pd.DataFrame, fb: fee_rules.FeeBreakdo
             n=ui.num(i + 1, "d"), u=ui.units(lot["units"]), b=ui.date(lot["buy_date"]),
             s=ui.date(lot["sell_date"]), d=ui.num(int(lot["holding_days"]), "d"), term=term,
             r=_rate(ui, lot["rate"]))
-        gain = ui.T("taxable profit {p} − {c} = {g}").format(p=m(lot["proceeds"]), c=m(lot["cost"]),
-                                                             g=ms(lot["taxable_profit"]))
-        if lot["taxable_profit"] > 0:
-            tx = ui.T("CGT {g} × {r} = {x}").format(g=m(lot["taxable_profit"]), r=_rate(ui, lot["rate"]),
-                                                    x=m(lot["est_cgt"]))
-        else:
-            tx = ui.T("no profit, so CGT {x}").format(x=m(0))
-        b.steps.append(f"{head}; {gain}; {tx}")
-    if len(lots) > 1:
-        b.steps.append(ui.T("Est. CGT: {parts} = {x}").format(
-            parts=" + ".join(m(t) for t in lots["est_cgt"]), x=m(cgt)))
+        gain = ui.T("profit / loss {p} − {c} = {g}").format(p=m(lot["proceeds"]), c=m(lot["cost"]),
+                                                            g=ms(lot["lot_pl"]))
+        b.steps.append(f"{head}; {gain}")
+    b.steps += _cgt_steps(ui, sale, lots, cgt)
     b.steps.append(ui.T("Net selling proceeds: {p} − {t} = {x}").format(p=m(proceeds), t=m(cgt), x=m(net_proceeds)))
     b.steps.append(ui.T("Net realized P/L: {pl} − {t} = {x}").format(pl=ms(pl), t=m(cgt), x=ms(net_pl)))
     if pct_net is not None and not pd.isna(pct_net):
@@ -175,8 +204,8 @@ def sell_breakdown(sale: dict, sale_lots: pd.DataFrame, fb: fee_rules.FeeBreakdo
         b.notes.append(ui.T("Return before tax: {x}.").format(x=ui.pct(pct_before)))
     if not lots.empty and (lots["cost"] == 0).any():
         b.notes.append(ui.T("Bonus shares have a cost of Rs. 0, so their whole share of the proceeds is profit."))
-    if len(lots) > 1 and (lots["taxable_profit"] <= 0).any():
-        b.notes.append(ui.T("A lot sold at a loss pays no CGT; its loss is not offset against the other lots."))
+    if len(lots) > 1:
+        b.notes.append(ui.T("Gains and losses of all lots in this sale are added up before the tax; a loss is not carried to other sales."))
     b.lots = lots
     b.figures = {"amount": amount, "fees": fees_total, "proceeds": proceeds, "cost": cost, "profit": pl,
                  "cgt": cgt, "net_proceeds": net_proceeds, "net_pl": net_pl, "net_pct": pct_net}

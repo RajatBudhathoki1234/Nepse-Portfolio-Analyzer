@@ -4,8 +4,8 @@ Conventions (documented in README):
   * BUY   cost = units * price + fees
   * BONUS cost = 0 (bonus shares lower your average cost)
   * SELL  proceeds = units * price - fees; cost removed First-In-First-Out. Each sale also
-    gets an estimated capital gains tax (nepse/tax.py), worked out lot by lot by holding
-    period (`sale_lots`). `realized_pl` is before tax; `net_realized_pl` = realized_pl - est_cgt
+    gets an estimated capital gains tax (nepse/tax.py): its lots are split by holding period
+    (`sale_lots`), their gains and losses netted within the sale, and a loss-making sale pays 0. `realized_pl` is before tax; `net_realized_pl` = realized_pl - est_cgt
     and `net_proceeds` = proceeds - est_cgt. Fees are inside cost/proceeds exactly once and the
     tax is subtracted only in the net_* figures, so nothing is counted twice.
   * DIVIDEND  cash credited to the bank (after tax), stored in `amount`. It does not change
@@ -82,8 +82,8 @@ def compute_positions(tx: pd.DataFrame, rates: dict | None = None) -> PortfolioR
                 continue
             proceeds = units * price - fees
             tx_id = int(r.id) if hasattr(r, "id") and not pd.isna(r.id) else None
-            remaining, cost_removed, cgt = units, 0.0, 0.0
-            gain = {"short": 0.0, "long": 0.0}   # split by holding period, for the CGT estimate
+            remaining, cost_removed = units, 0.0
+            this_sale = []                       # this sale's lots, for the CGT estimate
             while remaining > EPS:
                 lot = lots[sym][0]
                 take = min(lot.units, remaining)
@@ -91,30 +91,32 @@ def compute_positions(tx: pd.DataFrame, rates: dict | None = None) -> PortfolioR
                 share = proceeds * take / units          # this lot's share of the after-fee proceeds
                 long_term = tax.is_long_term(lot.date, r.trade_date)
                 rate = rates["long_term" if long_term else "short_term"]
-                lot_gain = share - part
-                lot_tax = tax.lot_cgt(lot_gain, rate)
-                gain["long" if long_term else "short"] += lot_gain
-                cgt += lot_tax
-                sale_lot_rows.append({
+                this_sale.append({
                     "tx_id": tx_id, "symbol": sym, "buy_date": lot.date.date(),
                     "sell_date": r.trade_date.date(), "units": take, "cost": part, "proceeds": share,
                     "holding_days": tax.holding_days(lot.date, r.trade_date),
                     "term": "long" if long_term else "short", "rate": rate,
-                    "taxable_profit": lot_gain, "est_cgt": lot_tax})
+                    "lot_pl": share - part, "est_cgt": 0.0})
                 cost_removed += part
                 lot.units -= take
                 lot.cost -= part
                 remaining -= take
                 if lot.units <= EPS:
                     lots[sym].popleft()
-            cgt = round(cgt, 2)
+            # gains and losses of all lots in this sale are netted first (nepse/tax.py)
+            cgt, per_lot, d = tax.sale_cgt([x["lot_pl"] for x in this_sale], [x["term"] for x in this_sale], rates)
+            for x, t in zip(this_sale, per_lot):
+                x["est_cgt"] = t
+            sale_lot_rows += this_sale
             pl = proceeds - cost_removed
             realized_rows.append({
                 "date": r.trade_date.date(), "symbol": sym, "units": units, "sell_price": price,
                 "proceeds": proceeds, "cost_basis": cost_removed,
                 "realized_pl": pl,
                 "realized_pct": pl / cost_removed * 100 if cost_removed else None,
-                "gain_short": gain["short"], "gain_long": gain["long"],
+                "gain_short": d["net_short"], "gain_long": d["net_long"],
+                "taxable_short": d["taxable_short"], "taxable_long": d["taxable_long"],
+                "rate_short": rates["short_term"], "rate_long": rates["long_term"],
                 "est_cgt": cgt,
                 "net_proceeds": proceeds - cgt,
                 "net_realized_pl": pl - cgt,
@@ -218,7 +220,8 @@ def _empty_holdings() -> pd.DataFrame:
 
 
 REALIZED_COLUMNS = ["date", "symbol", "units", "sell_price", "proceeds", "cost_basis", "realized_pl",
-                    "realized_pct", "gain_short", "gain_long", "est_cgt", "net_proceeds",
+                    "realized_pct", "gain_short", "gain_long", "taxable_short", "taxable_long",
+                    "rate_short", "rate_long", "est_cgt", "net_proceeds",
                     "net_realized_pl", "net_pct", "tx_id", "sell_amount", "sell_fees"]
 
 
@@ -228,7 +231,7 @@ def _empty_realized() -> pd.DataFrame:
 
 def _empty_sale_lots() -> pd.DataFrame:
     return pd.DataFrame(columns=["tx_id", "symbol", "buy_date", "sell_date", "units", "cost", "proceeds",
-                                 "holding_days", "term", "rate", "taxable_profit", "est_cgt"])
+                                 "holding_days", "term", "rate", "lot_pl", "est_cgt"])
 
 
 def _empty_lots() -> pd.DataFrame:

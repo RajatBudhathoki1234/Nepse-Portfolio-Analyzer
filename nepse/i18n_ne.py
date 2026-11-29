@@ -915,8 +915,6 @@ NE.update({
 # ---- Nov 28: CGT by holding period and BUY/SELL breakdowns (Transactions page)
 NE.update({
     "(estimate)": "(अनुमान)",
-    "A lot sold at a loss pays no CGT; its loss is not offset against the other lots.":
-        "नोक्सानमा बेचिएको लटमा CGT लाग्दैन; त्यसको नोक्सान अरू लटसँग मिलान गरिँदैन।",
     "Acquisition cost (FIFO)": "खरिद लागत (FIFO)",
     "Acquisition cost (FIFO, earliest shares first): {parts} = {x}": "खरिद लागत (FIFO, पहिले किनेको सेयर पहिले): {parts} = {x}",
     "Acquisition cost (FIFO, earliest shares first): {x}": "खरिद लागत (FIFO, पहिले किनेको सेयर पहिले): {x}",
@@ -929,7 +927,6 @@ NE.update({
     "Broker commission: {a} × {r} = {x}": "ब्रोकर कमिसन: {a} × {r} = {x}",
     "Buy breakdown": "खरिद विवरण",
     "CGT by purchase lot": "खरिद लट अनुसार CGT",
-    "CGT {g} × {r} = {x}": "CGT {g} × {r} = {x}",
     "Capital gains tax (estimate)": "पुँजीगत लाभ कर (अनुमान)",
     "Capital gains tax for each purchase lot sold": "बेचिएको हरेक खरिद लटको पुँजीगत लाभ कर",
     "DP charge: flat {x} per scrip per trade": "डीपी शुल्क: प्रति स्क्रिप प्रति कारोबार एकमुष्ट {x}",
@@ -971,12 +968,11 @@ NE.update({
     "Selling amount: {u} units × {p} = {x}": "बिक्री रकम: {u} कित्ता × {p} = {x}",
     "Share of proceeds": "बिक्री रकमको भाग",
     "Short term": "अल्पकालीन",
-    "Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT on a loss or break-even.":
-        "अल्पकालीन (३६५ दिन वा कम राखेको): {s}। दीर्घकालीन (३६५ दिनभन्दा बढी राखेको): {l}। नोक्सान वा बराबरमा CGT लाग्दैन।",
+    "Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT when the sale as a whole makes a loss or breaks even.":
+        "अल्पकालीन (३६५ दिन वा कम राखेको): {s}। दीर्घकालीन (३६५ दिनभन्दा बढी राखेको): {l}। पूरै बिक्रीमा नोक्सान वा बराबर भए CGT लाग्दैन।",
     "Showing {a} of {b} · select a row to see its breakdown or delete it":
         "{b} मध्ये {a} देखाइएको · विवरण हेर्न वा मेटाउन एउटा पङ्क्ति छान्नुहोस्",
     "Sold": "बेचेको",
-    "Taxable profit": "करयोग्य नाफा",
     "This sale was ignored because more units were sold than held, so there is no breakdown.":
         "राखेकोभन्दा बढी कित्ता बेचिएकाले यो बिक्री गणनामा लिइएन, त्यसैले विवरण छैन।",
     "Total acquisition cost": "कुल खरिद लागत",
@@ -991,10 +987,25 @@ NE.update({
         "एपका सबै CGT अनुमानमा प्रयोग हुन्छ: हरेक खरिद लट अनुसार, नाफामा मात्र, नोक्सान वा बराबरमा कहिल्यै होइन। दरहरू आफ्नो ब्रोकर बिलसँग मिलाउनुहोस्; आर्थिक ऐनले यी बदल्न सक्छ।",
     "View calculation breakdown": "हिसाबको विस्तृत विवरण हेर्नुहोस्",
     "long term": "दीर्घकालीन",
-    "no profit, so CGT {x}": "नाफा छैन, त्यसैले CGT {x}",
     "short term": "अल्पकालीन",
-    "taxable profit {p} − {c} = {g}": "करयोग्य नाफा {p} − {c} = {g}",
-    "{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Worked out per purchase lot; a loss pays nothing.":
-        "३६५ दिन वा कम राखेको सेयरको नाफामा {s}, ३६५ दिनभन्दा बढी राखेकोमा {l}। हरेक खरिद लट अनुसार हिसाब; नोक्सानमा केही लाग्दैन।",
+    "{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Gains and losses within a sale are netted first; a sale with an overall loss pays nothing.":
+        "३६५ दिन वा कम राखेको सेयरको नाफामा {s}, ३६५ दिनभन्दा बढी राखेकोमा {l}। एउटै बिक्रीभित्रका नाफा र नोक्सान पहिले मिलाइन्छ; समग्रमा नोक्सान भएको बिक्रीमा केही लाग्दैन।",
     "{what} {sym} on {d}": "{d} मा {what} {sym}",
+})
+
+# ---- Nov 28: CGT netted within each sale
+NE.update({
+    "profit / loss {p} − {c} = {g}": "नाफा / नोक्सान {p} − {c} = {g}",
+    "Profit / loss": "नाफा / नोक्सान",
+    "Short-term lots": "अल्पकालीन लटहरू",
+    "Long-term lots": "दीर्घकालीन लटहरू",
+    "{name}: {parts} = {x}": "{name}: {parts} = {x}",
+    "{name}: {x}": "{name}: {x}",
+    "Sale total: {s} {l} = {x}": "बिक्रीको जम्मा: {s} {l} = {x}",
+    "The sale as a whole made a loss or broke even, so the estimated CGT is {x}":
+        "पूरै बिक्रीमा नोक्सान वा बराबर भयो, त्यसैले अनुमानित CGT {x}",
+    "The {loss} loss {a} is set against the {gain} profit {b}, leaving {x} taxable":
+        "{loss} नोक्सान {a} लाई {gain} नाफा {b} सँग मिलाइयो, करयोग्य बाँकी {x}",
+    "Gains and losses of all lots in this sale are added up before the tax; a loss is not carried to other sales.":
+        "कर अघि यो बिक्रीका सबै लटको नाफा र नोक्सान जोडिन्छ; नोक्सान अरू बिक्रीमा सारिँदैन।",
 })

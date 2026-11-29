@@ -246,13 +246,13 @@ def test_cgt_estimate_splits_lots_by_holding_period():
     assert r["est_cgt"] == pytest.approx(1_375)       # 20,000 x 5% + 5,000 x 7.5%
 
 
-def test_cgt_estimate_ignores_the_losing_part():
+def test_cgt_nets_losing_lots_within_a_sale():
     tx = tx_frame([(1, "2023-01-01", "NTC", "BUY", 10, 100, 0),       # long, gain +1,000
                    (2, "2025-06-01", "NTC", "BUY", 10, 300, 0),       # short, loss -1,000
                    (3, "2025-09-01", "NTC", "SELL", 20, 200, 0)])
     r = portfolio.compute_positions(tx).realized.iloc[0]
     assert r["realized_pl"] == pytest.approx(0)
-    assert r["est_cgt"] == pytest.approx(50)          # 1,000 x 5%; the loss pays nothing
+    assert r["est_cgt"] == 0                          # +1,000 - 1,000 = 0: break-even sale, no CGT
 
 
 def test_cgt_on_hand_check_example_and_summary():
@@ -326,11 +326,67 @@ def test_cgt_per_lot_shows_dates_days_term_and_rate():
     assert list(lots["buy_date"].astype(str)) == ["2024-01-01", "2025-06-01"]
     assert list(lots["holding_days"]) == [609, 92]
     assert list(lots["term"]) == ["long", "short"] and list(lots["rate"]) == [0.05, 0.075]
-    assert list(lots["taxable_profit"]) == pytest.approx([20_000, -5_000])   # 70,000-50,000; 35,000-40,000
-    assert list(lots["est_cgt"]) == pytest.approx([1_000, 0])              # the losing lot pays nothing
+    assert list(lots["lot_pl"]) == pytest.approx([20_000, -5_000])   # 70,000-50,000; 35,000-40,000
+    # the short-term loss 5,000 is set against the long-term profit: 15,000 x 5% = 750, all on lot 1
+    assert list(lots["est_cgt"]) == pytest.approx([750, 0])
     r = res.realized.iloc[0]
-    assert r["realized_pl"] == pytest.approx(15_000) and r["est_cgt"] == pytest.approx(1_000)
-    assert r["net_realized_pl"] == pytest.approx(14_000) and r["net_proceeds"] == pytest.approx(1_04_000)
+    assert r["taxable_long"] == pytest.approx(15_000) and r["taxable_short"] == 0
+    assert r["realized_pl"] == pytest.approx(15_000) and r["est_cgt"] == pytest.approx(750)
+    assert r["net_realized_pl"] == pytest.approx(14_250) and r["net_proceeds"] == pytest.approx(1_04_250)
+
+
+# The demo NABIL position: 100 @ 520 + 230 fees on 2025-01-12 (cost 52,230), bonus 10 on 2025-08-01
+# (cost 0), 50 @ 500 + 110 on 2026-01-20 (cost 25,110). Selling 120 takes 100 + 10 + 10 (FIFO).
+def _nabil_sale(price, fees):
+    return tx_frame([(1, "2025-01-12", "NABIL", "BUY", 100, 520, 230), (2, "2025-08-01", "NABIL", "BONUS", 10, 0, 0),
+                     (3, "2026-01-20", "NABIL", "BUY", 50, 500, 110), (4, "2026-11-27", "NABIL", "SELL", 120, price, fees)])
+
+
+def test_loss_making_sale_pays_no_cgt_even_with_a_profitable_bonus_lot():
+    """SELL 120 @ 400, fees 172.80 + 7.20 + 25 = 205 -> proceeds 47,795 (398.2917 / unit).
+    Lot 1 (684 days, long): 39,829.17 - 52,230 = -12,400.83
+    Bonus (483 days, long): 3,982.92 - 0 = +3,982.92
+    Lot 3 (311 days, short): 3,982.92 - 5,022 = -1,039.08
+    Sale total -9,457.00 -> a loss, so CGT 0 (the per-lot rule had charged 199.15 on the bonus lot)."""
+    res = portfolio.compute_positions(_nabil_sale(400, 205))
+    r = res.realized.iloc[0]
+    assert r["realized_pl"] == pytest.approx(-9_457)
+    assert list(res.sale_lots["lot_pl"]) == pytest.approx([-12_400.83, 3_982.92, -1_039.08], abs=0.01)
+    assert r["est_cgt"] == 0 and list(res.sale_lots["est_cgt"]) == [0, 0, 0]
+    assert r["net_realized_pl"] == pytest.approx(-9_457)
+
+
+def test_profitable_three_lot_sale_cgt():
+    """SELL 120 @ 600, fees 237.60 + 10.80 + 25 = 273.40 -> proceeds 71,726.60 (597.7217 / unit).
+    Lot 1 long +7,542.17, bonus long +5,977.22, lot 3 short +955.22; profit 14,474.60.
+    At 7.5% / 5%: 13,519.38 x 5% = 675.97 + 955.22 x 7.5% = 71.64 -> CGT 747.61; net 13,726.99."""
+    from nepse import tax
+    res = portfolio.compute_positions(_nabil_sale(600, 273.40), {"short_term": 0.075, "long_term": 0.05})
+    r = res.realized.iloc[0]
+    assert r["realized_pl"] == pytest.approx(14_474.60)
+    assert list(res.sale_lots["term"]) == ["long", "long", "short"]
+    assert r["est_cgt"] == pytest.approx(747.61) and r["net_realized_pl"] == pytest.approx(13_726.99)
+    assert res.sale_lots["est_cgt"].sum() == pytest.approx(747.61)       # per-lot shares add up exactly
+    assert tax.sale_cgt([7_542.17, 5_977.22, 955.22], ["long", "long", "short"],
+                        {"short_term": 0.075, "long_term": 0.05})[0] == pytest.approx(747.61)
+
+
+def test_losing_lot_offsets_winners_in_the_same_period_and_tax_is_shared_by_profit():
+    """Three short-term lots sold together at 400: +3,000, +1,000, -2,000 -> taxable 2,000 x 7.5% = 150,
+    shared 3:1 -> 112.50 and 37.50; the losing lot 0."""
+    tx = tx_frame([(1, "2025-01-01", "NTC", "BUY", 10, 100, 0), (2, "2025-02-01", "NTC", "BUY", 10, 300, 0),
+                   (3, "2025-03-01", "NTC", "BUY", 10, 600, 0), (4, "2025-04-01", "NTC", "SELL", 30, 400, 0)])
+    res = portfolio.compute_positions(tx)
+    assert res.realized.iloc[0]["est_cgt"] == pytest.approx(150)
+    assert list(res.sale_lots["est_cgt"]) == pytest.approx([112.50, 37.50, 0])
+
+
+def test_losses_are_not_carried_to_another_sale():
+    """Sale 1 loses 1,000 (CGT 0); sale 2 gains 1,000 -> 7.5% = 75, not reduced by sale 1's loss."""
+    tx = tx_frame([(1, "2025-01-01", "NTC", "BUY", 20, 100, 0), (2, "2025-02-01", "NTC", "SELL", 10, 0.01, 0),
+                   (3, "2025-03-01", "NTC", "SELL", 10, 200, 0)])
+    cgt = list(portfolio.compute_positions(tx).realized["est_cgt"])
+    assert cgt == pytest.approx([0, 75])
 
 
 def test_loss_and_break_even_sales_pay_no_cgt():

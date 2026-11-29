@@ -12,9 +12,16 @@ How the estimate works (kept simple on purpose, so it can be checked by hand):
     shares count from the bonus date.
   * The sale's proceeds after fees are shared out to its lots by units, so the sale's
     commission, SEBON fee and DP charge are deducted once, never twice.
-  * Taxable profit of a lot = its share of the proceeds - its cost (purchase price + buy fees).
-  * Tax of a lot = rate x taxable profit, rounded to paisa; a lot with a loss or no profit
-    pays Rs. 0 and is not offset against other lots or other sales.
+  * Profit/loss of a lot = its share of the proceeds - its cost (purchase price + buy fees).
+  * Gains and losses of all lots in the SAME sale are added up first (`sale_cgt`), separately
+    for short- and long-term lots:
+      - sale total (short + long) is a loss or break-even -> CGT Rs. 0;
+      - one holding period lost money -> that loss is set against the other period's profit,
+        and only what is left is taxed, at that period's rate;
+      - both made money -> each is taxed at its own rate.
+    The sale's CGT is rounded to paisa. Losses are NOT carried to other sales (netting across
+    sales has only been proposed). For the per-lot table, each period's tax is shared out to
+    its profitable lots in proportion to their profit.
 
 Your broker deducts the real CGT at settlement using the WACC cost from MeroShare, so the
 real figure can differ. The app always labels it an estimate.
@@ -50,9 +57,41 @@ def holding_days(buy_date, sell_date) -> int:
     return int((pd.Timestamp(sell_date).normalize() - pd.Timestamp(buy_date).normalize()).days)
 
 
-def lot_cgt(gain: float, rate: float) -> float:
-    """CGT estimate for one lot: rate x gain, and Rs. 0 for a loss or break-even."""
-    return round(gain * rate, 2) if gain > 0 else 0.0
+TERMS = ("short", "long")
+
+
+def sale_cgt(lot_gains: list[float], lot_terms: list[str], rates: dict) -> tuple[float, list[float], dict]:
+    """CGT estimate for ONE sale from its lots' profits/losses and terms ("short" / "long").
+
+    Returns (sale CGT, CGT shared out to each lot, figures for the breakdown). The per-lot
+    amounts add up exactly to the sale's CGT (any rounding paisa goes to the largest share).
+    """
+    net = {t: sum(g for g, tt in zip(lot_gains, lot_terms) if tt == t) for t in TERMS}
+    total = net["short"] + net["long"]
+    if total <= 0:
+        taxable = {"short": 0.0, "long": 0.0}
+    elif net["short"] < 0:
+        taxable = {"short": 0.0, "long": total}
+    elif net["long"] < 0:
+        taxable = {"short": total, "long": 0.0}
+    else:
+        taxable = dict(net)
+    tax_by = {t: taxable[t] * rates[f"{t}_term"] for t in TERMS}
+    cgt = round(tax_by["short"] + tax_by["long"], 2)
+    per_lot = [0.0] * len(lot_gains)
+    for t in TERMS:
+        winners = [i for i, (g, tt) in enumerate(zip(lot_gains, lot_terms)) if tt == t and g > 0]
+        won = sum(lot_gains[i] for i in winners)
+        if tax_by[t] > 0 and won > 0:
+            for i in winners:
+                per_lot[i] = round(tax_by[t] * lot_gains[i] / won, 2)
+    if cgt > 0:
+        biggest = max(range(len(per_lot)), key=lambda i: per_lot[i])
+        per_lot[biggest] = round(per_lot[biggest] + cgt - sum(per_lot), 2)
+    detail = {"net_short": net["short"], "net_long": net["long"], "total": total,
+              "taxable_short": taxable["short"], "taxable_long": taxable["long"],
+              "tax_short": tax_by["short"], "tax_long": tax_by["long"]}
+    return cgt, per_lot, detail
 
 
 def check_rates(rates: dict | None) -> dict:

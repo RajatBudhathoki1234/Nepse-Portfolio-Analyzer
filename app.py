@@ -1126,20 +1126,20 @@ def show_breakdown(b, key: str) -> None:
     if b.side == "SELL" and b.lots is not None and not b.lots.empty:
         st.markdown("**" + T("CGT by purchase lot") + "** " + T("(estimate)"))
         lots = b.lots.drop(columns=["tx_id", "symbol"]).assign(rate=[rate_text(r) for r in b.lots["rate"]])
-        table(styled_table(lots, money={"cost": 2, "proceeds": 2, "est_cgt": 2}, signed={"taxable_profit": 2},
+        table(styled_table(lots, money={"cost": 2, "proceeds": 2, "est_cgt": 2}, signed={"lot_pl": 2},
                            units=["units", "holding_days"], dates=["buy_date", "sell_date"],
                            labels={"term": TERM_LABEL}),
               hide_index=True, alt=T("Capital gains tax for each purchase lot sold"), key=f"lots_{key}",
               column_config={"buy_date": date_col(T("Bought")), "sell_date": date_col(T("Sold")),
                              "units": T("Units"), "cost": T("Cost"), "proceeds": T("Share of proceeds"),
                              "holding_days": T("Days held"), "term": T("Holding"), "rate": T("Rate"),
-                             "taxable_profit": T("Taxable profit"), "est_cgt": T("Est. CGT")})
+                             "lot_pl": T("Profit / loss"), "est_cgt": T("Est. CGT")})
     with st.expander(T("View calculation breakdown"), icon=":material/calculate:", key=f"steps_{key}"):
         st.markdown("\n".join(f"{i}. {step}" for i, step in enumerate(b.steps, 1)))
         for note in b.notes:
             st.caption(note)
         if b.side == "SELL":
-            st.caption(T("Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT on a loss or break-even.").format(
+            st.caption(T("Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT when the sale as a whole makes a loss or breaks even.").format(
                 s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"])) + " " + T(tax.CGT_NOTE))
         st.caption(T(fees.RATES_NOTE))
 
@@ -1655,7 +1655,7 @@ def page_holdings():
                     "date": date_col(T("Date")), "symbol": T("Symbol"), "units": T("Units"), "sell_price": T("Sell price"),
                     "proceeds": T("Proceeds"), "cost_basis": T("Cost"), "realized_pl": T("Realized P/L"),
                     "realized_pct": T("Realized %"),
-                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Worked out per purchase lot; a loss pays nothing.").format(
+                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Gains and losses within a sale are netted first; a sale with an overall loss pays nothing.").format(
                         s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"]))),
                     "net_realized_pl": st.column_config.Column(T("Net P/L"), help=T("Realized P/L minus the estimated CGT.")),
                     "net_pct": T("Net %"),
