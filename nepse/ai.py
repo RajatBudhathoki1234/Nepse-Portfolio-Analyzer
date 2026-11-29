@@ -22,8 +22,9 @@ Hard rules:
   returns, dividends, news or company facts. If something is missing, say it is missing.
 - Dividends in the JSON are cash the investor recorded as credited to their bank (after tax).
   Do not estimate dividend yields, expected or future dividends.
-- `estimated_cgt` is a rough capital gains tax estimate from built-in rates (worked out per
-  purchase lot by holding period); call it an estimate and say the broker's actual deduction
+- `estimated_cgt` is a rough capital gains tax estimate from built-in rates that depend on the sale
+  date (worked out per sale: lots held more than 365 days are long term, gains and losses within the
+  sale are netted, and a sale with an overall loss pays 0); call it an estimate and say the broker's actual deduction
   may differ. P/L figures already include trade fees. `realized_pl` and `total_pl` are before
   the tax; `realized_pl_after_est_cgt` and `total_pl_after_est_cgt` are after it. Use those
   given figures - never subtract the tax or the fees yourself.

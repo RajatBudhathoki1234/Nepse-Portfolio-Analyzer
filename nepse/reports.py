@@ -64,7 +64,9 @@ def portfolio_report(summary: dict, valued: pd.DataFrame, realized: pd.DataFrame
           f"({assessment.get('level', 'Unknown')})**", ""]
     L += [f"- {f}" for f in assessment.get("flags", [])] or ["- No rule-based risk flags."]
     L += ["", "## Notes", "- P/L figures include trade fees (broker commission, SEBON fee, DP charge) once. "
-          "Capital gains tax is estimated per purchase lot (365 days or less / more than 365 days) "
-          "and subtracted only in the after-tax lines; your broker's figure may differ.",
+          "Capital gains tax is estimated per sale: its lots are split by holding period (365 days or less / "
+          "more than 365 days), their gains and losses are netted (a sale with an overall loss pays nothing), "
+          "and the rates are those of the sale date's period (verify them). It is subtracted only in the "
+          "after-tax lines; your broker's figure may differ.",
           "- Prices come only from the downloaded source; nothing is estimated.", "", f"*{DISCLAIMER}*", ""]
     return "\n".join(L)
