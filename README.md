@@ -183,8 +183,8 @@ under 24 px on phones.
   | 17 Jul – 21 Sep 2026 (2083/84 budget) | 10% | 7.5% |
   | from 22 Sep 2026 (Nepal Gazette) | 5% | 3.75% |
 
-  The 17 Jul start of fiscal year 2083/84 is an assumption for "mid-July" - check the budget's effective
-  date. *Settings → Capital gains tax* shows this table and lets you enter your own rates, which then
+  The 2083/84 budget rates apply from 17 Jul 2026 (start of fiscal year 2083/84, date confirmed).
+  *Settings → Capital gains tax* shows this table and lets you enter your own rates, which then
   replace the built-in ones for **every** sale (leave empty to use the dated rates). Each sale's
   breakdown on *Transactions* (select its row) names the rate period used. Your broker deducts the real
   CGT using MeroShare's WACC cost, so it can differ. Don't include CGT in the fees of a SELL.

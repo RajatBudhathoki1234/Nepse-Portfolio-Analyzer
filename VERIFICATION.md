@@ -115,8 +115,8 @@ Tests never reach the real Claude API (`ANTHROPIC_API_KEY` is blanked; AI tests 
 
 Fee and CGT **rates** are the app's built-in tables (`nepse/fees.py`, `nepse/tax.py`). The CGT rate
 periods were supplied by the investor from the budget and the Nepal Gazette; the app has not checked
-them against the published text, and the 17 Jul 2026 start of the 2083/84 period is an assumption for
-"mid-July". The UI says "verify" wherever fees or tax appear.
+them against the published text. The 17 Jul 2026 start of the 2083/84 period was confirmed by the
+investor on 28 Nov 2026. The UI says "verify" wherever fees or tax appear.
 
 ## 3. AI grounding, guardrails and errors
 

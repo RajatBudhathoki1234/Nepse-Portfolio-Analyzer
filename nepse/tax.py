@@ -50,8 +50,8 @@ class RatePeriod:
     label: str             # shown in the breakdown and on Settings (translated in i18n_ne)
 
 
-# Resident individuals, listed shares. VERIFY: the change in mid-July 2026 is taken as the start of
-# fiscal year 2083/84 (1 Shrawan 2083, assumed to be 17 Jul 2026) - check the budget's effective date.
+# Resident individuals, listed shares. The 2083/84 budget rates apply from 17 Jul 2026 (1 Shrawan 2083,
+# start of fiscal year 2083/84; date confirmed by the investor on 28 Nov 2026). Still verify the rates.
 RATE_PERIODS = (
     RatePeriod(None, "2026-07-16", 0.075, 0.05, "Until 16 Jul 2026"),
     RatePeriod("2026-07-17", "2026-09-21", 0.10, 0.075, "17 Jul - 21 Sep 2026 (2083/84 budget)"),

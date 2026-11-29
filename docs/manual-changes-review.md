@@ -45,7 +45,7 @@ rows are harmless and can stay.
 
 ### Questions ❓ (round 2)
 
-1. **When exactly did the 10 % / 7.5 % period start?** You wrote "mid-July 2026". I used **17 Jul 2026**
+1. **(answered: 17 Jul 2026 is correct)** **When exactly did the 10 % / 7.5 % period start?** You wrote "mid-July 2026". I used **17 Jul 2026**
    (1 Shrawan 2083, the start of fiscal year 2083/84), but I haven't checked that date. If the budget's
    effective date is different, change the `start` / `end` dates of the first two `RATE_PERIODS` in
    `nepse/tax.py`. The tests in `test_rate_period_is_picked_by_the_sale_date` will then need the new
