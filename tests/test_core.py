@@ -268,13 +268,25 @@ def test_cgt_on_hand_check_example_and_summary():
     assert s["total_pl"] == pytest.approx(7_878 + 10_252)   # the estimate is never subtracted
 
 
-def test_long_term_boundary_is_one_year_after_purchase():
+def test_long_term_means_held_more_than_365_days():
     from nepse import tax
-    assert not tax.is_long_term("2024-03-10", "2025-03-09")   # 364 days: less than one year
-    assert tax.is_long_term("2024-03-10", "2025-03-10")       # exactly one year -> long term
-    assert tax.holding_days("2024-03-10", "2025-03-10") == 365
-    # Leap day: the anniversary of 2024-02-29 is 2025-02-28 (pandas DateOffset), held 365 days.
-    assert not tax.is_long_term("2024-02-29", "2025-02-27") and tax.is_long_term("2024-02-29", "2025-02-28")
+    # 2025-01-01 -> 2026-01-01 = 365 days: short term; 2026-01-02 = 366 days: long term
+    assert tax.holding_days("2025-01-01", "2026-01-01") == 365 and not tax.is_long_term("2025-01-01", "2026-01-01")
+    assert tax.holding_days("2025-01-01", "2026-01-02") == 366 and tax.is_long_term("2025-01-01", "2026-01-02")
+    # across a leap day: 2024-01-01 -> 2024-12-31 = 365 days (short), 2025-01-01 = 366 days (long)
+    assert not tax.is_long_term("2024-01-01", "2024-12-31") and tax.is_long_term("2024-01-01", "2025-01-01")
+    assert str(tax.long_term_from("2025-01-01").date()) == "2026-01-02"
+
+
+def test_sale_exactly_365_days_after_purchase_is_taxed_short_term():
+    """BUY 10 @ 100 on 2025-01-01, SELL 10 @ 200 (no fees): profit 1,000.
+    365 days (2026-01-01) -> short term 7.5% = 75; 366 days (2026-01-02) -> long term 5% = 50.
+    (Rates of the period before mid-July 2026.)"""
+    for day, term, cgt in (("2026-01-01", "short", 75.0), ("2026-01-02", "long", 50.0)):
+        res = portfolio.compute_positions(tx_frame([(1, "2025-01-01", "NABIL", "BUY", 10, 100, 0),
+                                                    (2, day, "NABIL", "SELL", 10, 200, 0)]))
+        assert list(res.sale_lots["term"]) == [term]
+        assert res.realized.iloc[0]["est_cgt"] == pytest.approx(cgt)
 
 
 # ------------------------------------------------------------ BUY / SELL breakdown (checked by hand)
@@ -487,7 +499,7 @@ def test_filter_transactions_and_position_detail():
     d = insights.position_detail("nabil", HAND_CHECK, res, v, today="2026-03-05")
     assert d["realized_pl"] == pytest.approx(10_252) and len(d["lots"]) == 2
     assert list(d["lots"]["held_days"]) == [365, 277]     # lot 2 from 2025-03-05, bonus 2025-06-01
-    assert list(d["lots"]["long_term_in_days"]) == [0, 88]  # long term from 2026-03-05 / 2026-06-01
+    assert list(d["lots"]["long_term_in_days"]) == [1, 89]  # long term once held MORE than 365 days
     assert list(d["transactions"]["id"]) == [4, 3, 2, 1]  # newest first
 
 

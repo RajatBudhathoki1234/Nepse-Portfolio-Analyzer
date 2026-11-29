@@ -6,9 +6,10 @@ page (saved as `cgt_short_pct` / `cgt_long_pct`); check them against your broker
 
 How the estimate works (kept simple on purpose, so it can be checked by hand):
   * A sale takes units from its purchase lots First-In-First-Out (nepse/portfolio.py).
-  * Each lot's holding period runs from its purchase date to the sale date. Held less than
-    one year = short term; one year or more (sale on or after the purchase date's
-    anniversary) = long term. Bonus shares count from the bonus date.
+  * Each lot's holding period runs from its purchase date to the sale date, in days. Held
+    MORE THAN 365 days = long term (the Gazette wording); 365 days or less = short term. A sale
+    exactly 365 days after the purchase is still short term, even across a leap day. Bonus
+    shares count from the bonus date.
   * The sale's proceeds after fees are shared out to its lots by units, so the sale's
     commission, SEBON fee and DP charge are deducted once, never twice.
   * Taxable profit of a lot = its share of the proceeds - its cost (purchase price + buy fees).
@@ -26,10 +27,10 @@ CGT_NOTE = ("Estimated with built-in rates (nepse/tax.py) - your broker's figure
             "and may differ.")
 
 CGT_RATES = {
-    "short_term": 0.075,   # held less than one year
-    "long_term": 0.05,     # held one year or more
+    "short_term": 0.075,   # held 365 days or less
+    "long_term": 0.05,     # held more than 365 days
 }
-LONG_TERM_AFTER_YEARS = 1
+LONG_TERM_AFTER_DAYS = 365   # long term = held MORE than this many days
 MAX_RATE = 0.5             # a rate above 50% is treated as a typing mistake
 
 # Settings keys (stored as percentages, e.g. "7.5").
@@ -37,12 +38,12 @@ SETTING_KEYS = {"short_term": "cgt_short_pct", "long_term": "cgt_long_pct"}
 
 
 def long_term_from(buy_date) -> pd.Timestamp:
-    """First sale date on which a lot bought on `buy_date` counts as long term."""
-    return pd.Timestamp(buy_date).normalize() + pd.DateOffset(years=LONG_TERM_AFTER_YEARS)
+    """First sale date on which a lot bought on `buy_date` counts as long term (day 366)."""
+    return pd.Timestamp(buy_date).normalize() + pd.DateOffset(days=LONG_TERM_AFTER_DAYS + 1)
 
 
 def is_long_term(buy_date, sell_date) -> bool:
-    return pd.Timestamp(sell_date).normalize() >= long_term_from(buy_date)
+    return holding_days(buy_date, sell_date) > LONG_TERM_AFTER_DAYS
 
 
 def holding_days(buy_date, sell_date) -> int:

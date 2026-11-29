@@ -933,15 +933,13 @@ NE.update({
     "Capital gains tax (estimate)": "पुँजीगत लाभ कर (अनुमान)",
     "Capital gains tax for each purchase lot sold": "बेचिएको हरेक खरिद लटको पुँजीगत लाभ कर",
     "DP charge: flat {x} per scrip per trade": "डीपी शुल्क: प्रति स्क्रिप प्रति कारोबार एकमुष्ट {x}",
-    "Days until the lot has been held one year (lower CGT rate). A dash means it already is.":
-        "लट एक वर्ष राखिन बाँकी दिन (कम CGT दर)। ड्यास भनेको पहिले नै दीर्घकालीन भइसक्यो।",
     "Dividends are recorded as the cash credited after tax - there is nothing to break down.":
         "लाभांश कर कटेर खातामा आएको नगदका रूपमा राखिन्छ - विवरण छुट्याउनु पर्दैन।",
     "Effective cost per share": "प्रति सेयर वास्तविक लागत",
     "Effective cost per share: {c} ÷ {u} units = {x}": "प्रति सेयर वास्तविक लागत: {c} ÷ {u} कित्ता = {x}",
     "Est. CGT: {parts} = {x}": "अनुमानित CGT: {parts} = {x}",
-    "Held less than one year (%)": "एक वर्षभन्दा कम राखेको (%)",
-    "Held one year or more (%)": "एक वर्ष वा बढी राखेको (%)",
+    "Held 365 days or less (%)": "३६५ दिन वा कम राखेको (%)",
+    "Held more than 365 days (%)": "३६५ दिनभन्दा बढी राखेको (%)",
     "Holding": "अवधि",
     "Long term": "दीर्घकालीन",
     "Lot {n}: {u} units bought {b}, sold {s}, held {d} days → {term}, rate {r}":
@@ -973,8 +971,8 @@ NE.update({
     "Selling amount: {u} units × {p} = {x}": "बिक्री रकम: {u} कित्ता × {p} = {x}",
     "Share of proceeds": "बिक्री रकमको भाग",
     "Short term": "अल्पकालीन",
-    "Short term (held less than one year): {s}. Long term (one year or more): {l}. No CGT on a loss or break-even.":
-        "अल्पकालीन (एक वर्षभन्दा कम राखेको): {s}। दीर्घकालीन (एक वर्ष वा बढी): {l}। नोक्सान वा बराबरमा CGT लाग्दैन।",
+    "Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT on a loss or break-even.":
+        "अल्पकालीन (३६५ दिन वा कम राखेको): {s}। दीर्घकालीन (३६५ दिनभन्दा बढी राखेको): {l}। नोक्सान वा बराबरमा CGT लाग्दैन।",
     "Showing {a} of {b} · select a row to see its breakdown or delete it":
         "{b} मध्ये {a} देखाइएको · विवरण हेर्न वा मेटाउन एउटा पङ्क्ति छान्नुहोस्",
     "Sold": "बेचेको",
@@ -996,7 +994,7 @@ NE.update({
     "no profit, so CGT {x}": "नाफा छैन, त्यसैले CGT {x}",
     "short term": "अल्पकालीन",
     "taxable profit {p} − {c} = {g}": "करयोग्य नाफा {p} − {c} = {g}",
-    "{s} on profit from shares held less than one year, {l} if held one year or more. Worked out per purchase lot; a loss pays nothing.":
-        "एक वर्षभन्दा कम राखेको सेयरको नाफामा {s}, एक वर्ष वा बढी राखेकोमा {l}। हरेक खरिद लट अनुसार हिसाब; नोक्सानमा केही लाग्दैन।",
+    "{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Worked out per purchase lot; a loss pays nothing.":
+        "३६५ दिन वा कम राखेको सेयरको नाफामा {s}, ३६५ दिनभन्दा बढी राखेकोमा {l}। हरेक खरिद लट अनुसार हिसाब; नोक्सानमा केही लाग्दैन।",
     "{what} {sym} on {d}": "{d} मा {what} {sym}",
 })

@@ -298,7 +298,7 @@ def position_detail(symbol: str, tx: pd.DataFrame, res: portfolio.PortfolioResul
     """Everything the stock detail panel shows, for one symbol.
 
     Each open lot also gets `held_days` and `long_term_in_days` (days until the lower long-term
-    CGT rate applies - one year after the purchase date; 0 once it does).
+    CGT rate applies - held more than 365 days; 0 once it does).
     """
     from nepse import tax
 

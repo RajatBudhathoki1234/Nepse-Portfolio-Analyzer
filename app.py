@@ -1139,7 +1139,7 @@ def show_breakdown(b, key: str) -> None:
         for note in b.notes:
             st.caption(note)
         if b.side == "SELL":
-            st.caption(T("Short term (held less than one year): {s}. Long term (one year or more): {l}. No CGT on a loss or break-even.").format(
+            st.caption(T("Short term (held 365 days or less): {s}. Long term (held more than 365 days): {l}. No CGT on a loss or break-even.").format(
                 s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"])) + " " + T(tax.CGT_NOTE))
         st.caption(T(fees.RATES_NOTE))
 
@@ -1575,7 +1575,8 @@ def _stock_detail(sym: str) -> None:
                                "cost_per_unit": T("Cost / unit"), "held_days": T("Days held"),
                                "long_term_in_days": st.column_config.Column(
                                    T("Days to long-term"),
-                                   help=T("Days until the lot has been held one year (lower CGT rate). A dash means it already is."))})
+                                   help=T("Days until the lot has been held more than {n} days (lower CGT rate). A dash means it already is.").format(
+                                       n=ui.num(tax.LONG_TERM_AFTER_DAYS, "d")))})
         with right:
             st.markdown("**" + T("Transactions") + "**")
             table(
@@ -1654,7 +1655,7 @@ def page_holdings():
                     "date": date_col(T("Date")), "symbol": T("Symbol"), "units": T("Units"), "sell_price": T("Sell price"),
                     "proceeds": T("Proceeds"), "cost_basis": T("Cost"), "realized_pl": T("Realized P/L"),
                     "realized_pct": T("Realized %"),
-                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on profit from shares held less than one year, {l} if held one year or more. Worked out per purchase lot; a loss pays nothing.").format(
+                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on profit from shares held 365 days or less, {l} if held more than 365 days. Worked out per purchase lot; a loss pays nothing.").format(
                         s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"]))),
                     "net_realized_pl": st.column_config.Column(T("Net P/L"), help=T("Realized P/L minus the estimated CGT.")),
                     "net_pct": T("Net %"),
@@ -2863,8 +2864,8 @@ def page_settings():
             card_head(T("Capital gains tax (estimate)"), ":material/account_balance:")
             rates = cgt_rates()
             c = st.columns(2)
-            for col, k, label in ((c[0], "short_term", T("Held less than one year (%)")),
-                                  (c[1], "long_term", T("Held one year or more (%)"))):
+            for col, k, label in ((c[0], "short_term", T("Held 365 days or less (%)")),
+                                  (c[1], "long_term", T("Held more than 365 days (%)"))):
                 key = tax.SETTING_KEYS[k]
                 col.number_input(label, min_value=0.0, max_value=tax.MAX_RATE * 100, step=0.5, format="%.2f",
                                  value=round(rates[k] * 100, 4), key=f"set_{key}",
