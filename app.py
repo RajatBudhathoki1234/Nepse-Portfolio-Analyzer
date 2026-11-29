@@ -1055,7 +1055,9 @@ def page_dashboard():
             chart_data=sp_cost, chart_type="line",
             help=T("Invested in current holdings") + ": " + T("What the shares you hold now cost, including fees (FIFO).")
             + (spark_help if sp_cost else ""))
-        if s["estimated_cgt"] > 0:     # sales with a profit: show what is left after the estimated tax
+        # sales with a profit: show what is left after the estimated tax - but without any price the
+        # card must keep saying it is realized + dividends only (the after-tax figure stays in the help)
+        if s["estimated_cgt"] > 0 and not unknown:
             pl_delta = T("After est. CGT {x}").format(x=npr(s["total_pl_after_est_cgt"], sign=True))
         else:
             pl_delta = T("Realized + dividends only") if unknown else T("Unrealized {x}").format(x=npr(s["unrealized_pl"], sign=True))

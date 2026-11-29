@@ -386,3 +386,16 @@ def test_settings_cgt_rates_are_saved_used_and_reset_without_warning(make, monke
     at = run("page_holdings")
     realized = [d.value for d in at.dataframe if "net_realized_pl" in d.value.columns][0]
     assert realized.iloc[0]["est_cgt"] == pytest.approx(587.75)
+
+
+def test_total_pl_card_says_realized_only_without_prices_even_with_cgt(make):
+    run, db = make("noprices")
+    db.add_transaction("2025-06-10", "NABIL", "SELL", 40, 650, 122.50)   # CGT 440.81 (hand check above)
+    card = {m.label: m for m in run("page_dashboard").metric}["Total profit / loss"]
+    assert card.value == "+Rs. 5,878" and card.delta == "Realized + dividends only"
+    # with prices the card shows what is left after the estimated tax:
+    # unrealized (60 x 600 - 30,000) + (50 x 180 - 10,000) = 5,000; +5,877.50 realized - 440.81 = +10,436.69
+    run, db = make("priced")
+    db.add_transaction("2025-06-10", "NABIL", "SELL", 40, 650, 122.50)
+    card = {m.label: m for m in run("page_dashboard").metric}["Total profit / loss"]
+    assert card.value == "+Rs. 10,878" and card.delta == "After est. CGT +Rs. 10,437"
