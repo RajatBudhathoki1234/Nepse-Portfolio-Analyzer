@@ -362,6 +362,25 @@ def test_saved_sell_row_breakdown_matches_realized_and_summary_net_total():
     assert s["total_pl_after_est_cgt"] == pytest.approx(7_878 + 10_252 - 768.90)   # tax subtracted once
 
 
+
+def test_report_and_ai_payload_carry_cgt_once_hand_checked():
+    """HAND_CHECK sale: lot 1 100 x 597.50 = 59,750 - 50,200 = 9,550 -> 7.5% = 716.25;
+    lot 2 20 x 597.50 = 11,950 - 11,248 = 702 -> 52.65; CGT 768.90 (both held < 1 year).
+    At LTP 550: unrealized 7,878; total 7,878 + 10,252 = 18,130; after CGT 17,361.10."""
+    from nepse import ai, reports
+    res = portfolio.compute_positions(HAND_CHECK)
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0],
+                                                             "prev_close": [540.0]}))
+    s = portfolio.summarize(v, res.realized)
+    md = reports.portfolio_report(s, v, res.realized, {"score": 0, "level": "Low", "flags": []}, {})
+    assert "| Total P/L (after fees, before tax) | +Rs. 18,130 |" in md
+    assert "| Total P/L after estimated tax | +Rs. 17,361 |" in md
+    assert "| NABIL | 120 | Rs. 71,700 | Rs. 61,448 | +Rs. 10,252 | Rs. 769 | +Rs. 9,483 |" in md
+    p = ai.build_payload(s, v, res.realized, {}, {}, {}, res.dividends)
+    assert p["estimated_cgt_by_symbol"] == {"NABIL": pytest.approx(768.90)}
+    assert p["realized_pl_by_symbol"] == {"NABIL": pytest.approx(10_252)}          # before tax
+    assert p["summary"]["total_pl_after_est_cgt"] == pytest.approx(17_361.10)
+
 # ------------------------------------------------------------ MeroShare import
 def test_parse_meroshare_history_fixture():
     from nepse import meroshare
