@@ -496,10 +496,11 @@ def _download_symbol(sym: str, days: int) -> bool:
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def _load_state(db_path: str, version: tuple):  # noqa: ARG001 - version is the cache key
-    """Portfolio state, recomputed only when the database changes (see PortfolioDB.data_version)."""
+def _load_state(db_path: str, version: tuple, cgt_override: tuple = ()):  # noqa: ARG001 - cache keys
+    """Portfolio state, recomputed only when the database changes (see PortfolioDB.data_version)
+    or the CGT override from Settings changes (passed in, so no settings query here)."""
     tx = db.transactions()
-    res = portfolio.compute_positions(tx, tax.overrides_from_settings(db.get_setting))   # own rates from Settings, if any
+    res = portfolio.compute_positions(tx, dict(cgt_override))   # own CGT rates from Settings, if any
     prices = db.latest_prices()
     sectors = db.sectors()
     valued = portfolio.value_holdings(res.holdings, prices, sectors, res.dividends)
@@ -513,8 +514,16 @@ def db_version() -> tuple:
     return (id(db), *db.data_version())
 
 
+def cgt_rates() -> dict:
+    """The optional CGT override from Settings ({} = the dated rates in nepse/tax.py). Read from the
+    database once per session, like the model; the Settings callbacks keep it in sync."""
+    if "cgt_override" not in st.session_state:
+        st.session_state["cgt_override"] = tax.overrides_from_settings(db.get_setting)
+    return dict(st.session_state["cgt_override"])
+
+
 def load_state():
-    return _load_state(str(db.path), db_version())
+    return _load_state(str(db.path), db_version(), tuple(sorted(cgt_rates().items())))
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
@@ -1103,11 +1112,6 @@ def page_dashboard():
 
 # ============================================================ transactions
 TERM_LABEL = {"short": T("Short term"), "long": T("Long term")}
-
-
-def cgt_rates() -> dict:
-    """The optional CGT override from Settings ({} = the dated rates in nepse/tax.py)."""
-    return tax.overrides_from_settings(db.get_setting)
 
 
 def rate_text(r: float) -> str:
@@ -2804,6 +2808,7 @@ def _save_cgt_override(widget_key: str, setting: str) -> None:
     """Number-input callback: an empty box removes that override (back to the dated rates)."""
     v = st.session_state[widget_key]
     db.set_setting(setting, "" if v is None else str(v))
+    st.session_state["cgt_override"] = tax.overrides_from_settings(db.get_setting)
 
 
 def _reset_cgt_rates() -> None:
@@ -2813,6 +2818,7 @@ def _reset_cgt_rates() -> None:
         # Drop the widget's state so it is rebuilt from the saved value; writing it here as well as
         # passing value= to number_input makes Streamlit warn on every reset.
         st.session_state.pop(f"set_{key}", None)
+    st.session_state["cgt_override"] = {}
 
 
 def _set_api_key() -> None:
