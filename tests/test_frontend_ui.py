@@ -289,3 +289,79 @@ def test_no_prices_never_shows_rs_zero_value_elsewhere(make, page, label):
     if page == "page_ai":     # 'What Claude receives' stats: value unknown -> "—" (Total P/L Rs. 0 here is real:
         md = [m.value for m in at.markdown]                                    # no sales, no dividends)
         assert "**—**" in md and md.count("**Rs. 0**") == 1
+
+
+# ------------------------------------------------------------ BUY / SELL breakdowns and CGT settings
+# Hand check (fees from the rate table): SELL 40 NABIL @ 650 on 2025-06-10, bought 100 @ 500 on 2025-01-10.
+#   amount 26,000; commission 0.36% = 93.60, SEBON 0.015% = 3.90, DP 25.00 -> fees 122.50
+#   proceeds 25,877.50; FIFO cost 40 x 500 = 20,000; profit 5,877.50
+#   held 151 days (< 1 year) -> 7.5%: CGT 440.8125 -> 440.81; net P/L 5,436.69; net proceeds 25,436.69
+#   return 5,436.69 / 20,000 = 27.18%
+def _with_sale(make):
+    run, db = make("priced")
+    db.add_transaction("2025-06-10", "NABIL", "SELL", 40, 650, 122.50)
+    return run, db
+
+
+def _breakdowns(at) -> list:
+    """The breakdown tables (item / value); the page also has the fee calculator's table."""
+    return [t.value for t in at.table if list(t.value.columns) == ["item", "value"]]
+
+
+def _table_rows(at) -> dict:
+    return {r["item"].strip("*"): r["value"].strip("*") for r in _breakdowns(at)[0].to_dict("records")}
+
+
+def test_sell_preview_shows_hand_checked_breakdown(make):
+    from datetime import date
+    run, _ = make("priced")
+    at = run("page_transactions", t_side_0="SELL", t_symbol_0="NABIL", t_units_0=40.0, t_price_0=650.0,
+             t_date_0=date(2025, 6, 10))
+    rows = _table_rows(at)
+    assert rows["Total fees"] == "Rs. 122.50" and rows["Broker commission (0.36%)"] == "Rs. 93.60"
+    assert rows["Profit before tax"] == "+Rs. 5,877.50" and rows["Est. CGT"] == "Rs. 440.81"
+    assert rows["Net realized P/L"] == "+Rs. 5,436.69" and rows["Net selling proceeds"] == "Rs. 25,436.69"
+    assert rows["Return (after est. CGT)"] == "+27.18%"
+    steps = "\n".join(m.value for m in at.markdown)
+    assert "held 151 days → short term, rate 7.5%" in steps
+    assert not at.warning
+
+
+def test_selected_sale_in_table_shows_its_saved_breakdown(make):
+    run, _ = _with_sale(make)
+    at = run("page_transactions", tx_table={"selection": {"rows": [0], "columns": [], "cells": []}})
+    rows = _table_rows(at)
+    assert rows["Est. CGT"] == "Rs. 440.81" and rows["Net realized P/L"] == "+Rs. 5,436.69"
+    tx = at.dataframe[0].value
+    sale = tx[tx["side"] == "SELL"].iloc[0]
+    assert sale["est_cgt"] == "Rs. 440.81" and sale["net_realized_pl"] == "+Rs. 5,436.69"   # text: BUY rows show "—"
+    assert (tx[tx["side"] != "SELL"]["est_cgt"] == "—").all()
+    # Nepali: same figures, translated labels
+    at = run("page_transactions", lang="ne", tx_table={"selection": {"rows": [0], "columns": [], "cells": []}})
+    assert _table_rows(at)["अनुमानित CGT"] == "रु. ४४०.८१"
+
+
+@pytest.mark.parametrize("row,text", [(0, "Bonus shares are added at Rs. 0 cost"),
+                                      (1, "Dividends are recorded as the cash credited after tax")])
+def test_selected_bonus_or_dividend_says_there_is_nothing_to_break_down(make, row, text):
+    run, db = make("priced")
+    db.add_transaction("2025-03-01", "NABIL", "BONUS", 10, 0, 0)
+    db.add_dividend("2025-02-20", "NABIL", 500)
+    at = run("page_transactions", tx_table={"selection": {"rows": [row], "columns": [], "cells": []}})
+    assert text in _texts(at) and not _breakdowns(at)
+
+
+def test_transactions_without_any_sale_render(make):
+    run, _ = make("priced")
+    at = run("page_transactions")
+    tx = at.dataframe[0].value
+    assert tx["est_cgt"].isna().all() if tx["est_cgt"].dtype != object else (tx["est_cgt"] == "—").all()
+
+
+def test_holdings_realized_table_has_net_columns(make):
+    run, _ = _with_sale(make)
+    at = run("page_holdings")
+    realized = [d.value for d in at.dataframe if "net_realized_pl" in d.value.columns][0]
+    assert realized.iloc[0]["est_cgt"] == pytest.approx(440.81)
+    assert realized.iloc[0]["net_realized_pl"] == pytest.approx(5_436.69)
+
