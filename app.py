@@ -1339,6 +1339,8 @@ def _transactions_table() -> None:
         sales = res.realized.set_index("tx_id")
         shown["est_cgt"] = shown["id"].map(sales["est_cgt"])
         shown["net_realized_pl"] = shown["id"].map(sales["net_realized_pl"])
+        # Notes is wide and comes last, so the CGT columns are visible without scrolling sideways.
+        shown = shown[[c for c in shown.columns if c != "notes"] + ["notes"]]
         st.caption(T("Showing {a} of {b} · select a row to see its breakdown or delete it").format(
             a=ui.num(len(shown), "d"), b=ui.num(len(tx), "d")))
         event = table(

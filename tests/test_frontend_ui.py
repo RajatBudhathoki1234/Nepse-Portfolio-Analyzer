@@ -337,6 +337,8 @@ def test_selected_sale_in_table_shows_its_saved_breakdown(make):
     sale = tx[tx["side"] == "SELL"].iloc[0]
     assert sale["est_cgt"] == "Rs. 440.81" and sale["net_realized_pl"] == "+Rs. 5,436.69"   # text: BUY rows show "—"
     assert (tx[tx["side"] != "SELL"]["est_cgt"] == "—").all()
+    cols = list(tx.columns)
+    assert cols.index("est_cgt") < cols.index("notes") and cols.index("net_realized_pl") < cols.index("notes")
     # Nepali: same figures, translated labels
     at = run("page_transactions", lang="ne", tx_table={"selection": {"rows": [0], "columns": [], "cells": []}})
     assert _table_rows(at)["अनुमानित CGT"] == "रु. ४४०.८१"
