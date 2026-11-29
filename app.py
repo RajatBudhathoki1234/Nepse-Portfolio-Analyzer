@@ -50,7 +50,7 @@ def _drop_stale_nepse_modules() -> bool:
 
 
 _drop_stale_nepse_modules()
-from nepse import advisor, ai, design, fees, history, i18n, insights, market, meroshare, news, portfolio, rebalance, reports, risk, scenario, statements, tax  # noqa: E402
+from nepse import advisor, ai, breakdown, design, fees, history, i18n, insights, market, meroshare, news, portfolio, rebalance, reports, risk, scenario, statements, tax  # noqa: E402
 from nepse.db import PortfolioDB  # noqa: E402
 
 sys.modules["nepse"]._source_mtimes = _nepse_source_mtimes()
@@ -499,7 +499,7 @@ def _download_symbol(sym: str, days: int) -> bool:
 def _load_state(db_path: str, version: tuple):  # noqa: ARG001 - version is the cache key
     """Portfolio state, recomputed only when the database changes (see PortfolioDB.data_version)."""
     tx = db.transactions()
-    res = portfolio.compute_positions(tx)
+    res = portfolio.compute_positions(tx, tax.rates_from_settings(db.get_setting))   # rates from Settings
     prices = db.latest_prices()
     sectors = db.sectors()
     valued = portfolio.value_holdings(res.holdings, prices, sectors, res.dividends)
@@ -1055,12 +1055,15 @@ def page_dashboard():
             chart_data=sp_cost, chart_type="line",
             help=T("Invested in current holdings") + ": " + T("What the shares you hold now cost, including fees (FIFO).")
             + (spark_help if sp_cost else ""))
-        kpi(T("Total profit / loss"), npr(s["total_pl"], sign=True),
-            T("Realized + dividends only") if unknown else T("Unrealized {x}").format(x=npr(s["unrealized_pl"], sign=True)),
+        if s["estimated_cgt"] > 0:     # sales with a profit: show what is left after the estimated tax
+            pl_delta = T("After est. CGT {x}").format(x=npr(s["total_pl_after_est_cgt"], sign=True))
+        else:
+            pl_delta = T("Realized + dividends only") if unknown else T("Unrealized {x}").format(x=npr(s["unrealized_pl"], sign=True))
+        kpi(T("Total profit / loss"), npr(s["total_pl"], sign=True), pl_delta,
             delta_color="off", delta_arrow="off",
-            help=T("Unrealized {u} + realized {r} + dividends {d}. Estimated capital gains tax on sales: {x} (an estimate, not deducted).").format(
+            help=T("Unrealized {u} + realized {r} + dividends {d}, after fees and before tax. Estimated capital gains tax on sales: {x}; after it: {n}.").format(
                 u="—" if unknown else npr(s["unrealized_pl"], sign=True), r=npr(s["realized_pl"], sign=True),
-                d=npr(s["dividends_received"]), x=npr(s["estimated_cgt"])))
+                d=npr(s["dividends_received"]), x=npr(s["estimated_cgt"]), n=npr(s["total_pl_after_est_cgt"], sign=True)))
         kpi(T("Total return"), pct(k["total_return_pct"]) if k["total_return_pct"] is not None else "—",
             T("Realized + dividends only") if unknown else T("on {x} put in").format(x=npr(k["money_in"])),
             delta_color="off", delta_arrow="off",
@@ -1097,6 +1100,48 @@ def page_dashboard():
 
 
 # ============================================================ transactions
+TERM_LABEL = {"short": T("Short term"), "long": T("Long term")}
+
+
+def cgt_rates() -> dict:
+    """CGT rates in use (Settings page, defaults from nepse/tax.py)."""
+    return tax.rates_from_settings(db.get_setting)
+
+
+def rate_text(r: float) -> str:
+    return ui.digits(f"{r * 100:.4g}%")
+
+
+def show_breakdown(b, key: str) -> None:
+    """Itemised BUY/SELL figures, the CGT per purchase lot, and the formulas (nepse/breakdown.py)."""
+    fmt = {"money": lambda x: npr(x, 2), "signed": lambda x: npr(x, 2, sign=True), "pct": pct}
+    rows = []
+    for ln in b.lines:
+        v = fmt[ln.kind](ln.value)
+        rows.append({"item": f"**{ln.label}**" if ln.total else ln.label, "value": f"**{v}**" if ln.total else v})
+    st.table(pd.DataFrame(rows), hide_index=True, hide_header=True, border="horizontal",
+             alt=T("Buy breakdown") if b.side == "BUY" else T("Sell breakdown"))
+    if b.side == "SELL" and b.lots is not None and not b.lots.empty:
+        st.markdown("**" + T("CGT by purchase lot") + "** " + T("(estimate)"))
+        lots = b.lots.drop(columns=["tx_id", "symbol"]).assign(rate=[rate_text(r) for r in b.lots["rate"]])
+        table(styled_table(lots, money={"cost": 2, "proceeds": 2, "est_cgt": 2}, signed={"taxable_profit": 2},
+                           units=["units", "holding_days"], dates=["buy_date", "sell_date"],
+                           labels={"term": TERM_LABEL}),
+              hide_index=True, alt=T("Capital gains tax for each purchase lot sold"), key=f"lots_{key}",
+              column_config={"buy_date": date_col(T("Bought")), "sell_date": date_col(T("Sold")),
+                             "units": T("Units"), "cost": T("Cost"), "proceeds": T("Share of proceeds"),
+                             "holding_days": T("Days held"), "term": T("Holding"), "rate": T("Rate"),
+                             "taxable_profit": T("Taxable profit"), "est_cgt": T("Est. CGT")})
+    with st.expander(T("View calculation breakdown"), icon=":material/calculate:", key=f"steps_{key}"):
+        st.markdown("\n".join(f"{i}. {step}" for i, step in enumerate(b.steps, 1)))
+        for note in b.notes:
+            st.caption(note)
+        if b.side == "SELL":
+            st.caption(T("Short term (held less than one year): {s}. Long term (one year or more): {l}. No CGT on a loss or break-even.").format(
+                s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"])) + " " + T(tax.CGT_NOTE))
+        st.caption(T(fees.RATES_NOTE))
+
+
 def _tk(name: str) -> str:
     """Key for an Add-trade field. The version bumps after each save (or 'Record a buy'), so the
     next form starts from fresh defaults without writing into existing widgets."""
@@ -1111,7 +1156,7 @@ def _save_trade() -> None:
     price = 0.0 if side == "BONUS" else float(s.get(_tk("price")) or 0)
     typed = 0.0 if side == "BONUS" else float(s.get(_tk("fees")) or 0)
     p = insights.trade_preview(db.transactions(), side, sym, s[_tk("date")], units, price, typed,
-                               bool(s.get(_tk("auto"), True)), ui=ui)
+                               bool(s.get(_tk("auto"), True)), ui=ui, rates=cgt_rates())
     if not p.ok:
         s["trade_problems"] = p.problems
         return
@@ -1166,7 +1211,7 @@ def _trade_tab() -> None:
                    key=_tk(f"sector_{sym}"), disabled=not sym, format_func=SECTOR_NAMES.get)
     c[1].text_input(T("Notes"), placeholder=T("optional"), key=_tk("notes"))
 
-    p = insights.trade_preview(tx, side, sym, trade_date, units, price, typed_fees, auto, ui=ui)
+    p = insights.trade_preview(tx, side, sym, trade_date, units, price, typed_fees, auto, ui=ui, rates=cgt_rates())
     with card():
         st.markdown("**" + T("Preview") + "**")
         if side == "BONUS":
@@ -1185,9 +1230,13 @@ def _trade_tab() -> None:
                 st.metric(T("Fees"), npr(p.fees, 2), width="content", help=fee_help)
                 st.metric(T("You pay") if side == "BUY" else T("You receive"), npr(p.cash, 2), width="content")
                 if p.sale_pl is not None:
-                    st.metric(T("Profit on this sale"), npr(p.sale_pl, sign=True), width="content",
+                    st.metric(T("Profit before tax"), npr(p.sale_pl, sign=True), width="content",
                               help=T("FIFO: your earliest shares are treated as sold first."))
                     st.metric(T("Est. CGT"), npr(p.sale_cgt, 2), width="content", help=T(tax.CGT_NOTE))
+                    st.metric(T("Net realized P/L"), npr(p.sale_net_pl, sign=True), width="content",
+                              help=T("Profit before tax minus the estimated CGT."))
+            if p.breakdown is not None:
+                show_breakdown(p.breakdown, "preview")
         for prob in p.problems:
             st.caption(f":material/error: {prob}")
         for prob in st.session_state.pop("trade_problems", []):
@@ -1280,10 +1329,15 @@ def _transactions_table() -> None:
         shown = insights.filter_transactions(tx, query, sides, start, end)
         shown = shown.sort_values(["trade_date", "id"], ascending=False).reset_index(drop=True)
         shown = tx_display(shown)
-        st.caption(T("Showing {a} of {b} · select a row to delete it").format(
+        # Attach calculated tax by transaction ID, without changing saved records.
+        sales = res.realized.set_index("tx_id")
+        shown["est_cgt"] = shown["id"].map(sales["est_cgt"])
+        shown["net_realized_pl"] = shown["id"].map(sales["net_realized_pl"])
+        st.caption(T("Showing {a} of {b} · select a row to see its breakdown or delete it").format(
             a=ui.num(len(shown), "d"), b=ui.num(len(tx), "d")))
         event = table(
-            styled_table(shown, money={"price": 2, "fees": 2, "amount": 2}, units=["units"],
+            styled_table(shown, money={"price": 2, "fees": 2, "amount": 2, "est_cgt": 2},
+                         signed={"net_realized_pl": 2}, units=["units"],
                          dates=["trade_date"], labels={"side": SIDE_LABEL}),
             hide_index=True, alt=T("Recorded transactions, newest first"), key="tx_table",
             on_select="rerun", selection_mode="single-row",
@@ -1291,10 +1345,27 @@ def _transactions_table() -> None:
                 "id": st.column_config.NumberColumn(T("ID"), width="small"),
                 "trade_date": date_col(T("Date")), "symbol": T("Symbol"), "side": T("Type"), "units": T("Units"),
                 "price": T("Price"), "fees": T("Fees"), "amount": T("Dividend"), "notes": T("Notes"),
+                "est_cgt": T("Est. CGT"), "net_realized_pl": T("Net realized P/L"),
             })
         picked = [i for i in (event.selection.rows if event else []) if i < len(shown)]
         if st.button(T("Delete selected"), icon=":material/delete:", disabled=not picked):
             confirm_delete(shown.iloc[picked[0]].to_dict())
+    if picked:
+        _saved_breakdown(tx[tx["id"] == int(shown.iloc[picked[0]]["id"])].iloc[0].to_dict())
+
+
+def _saved_breakdown(row: dict) -> None:
+    """Breakdown card for the transaction selected in the table (stored values, not the display copy)."""
+    with card(key="tx_breakdown"):
+        card_head(T("{what} {sym} on {d}").format(what=SIDE_LABEL[row["side"]], sym=row["symbol"],
+                                                  d=ui.date(row["trade_date"])), ":material/receipt:")
+        b = breakdown.for_transaction(row, res.realized, res.sale_lots, ui=ui)
+        if b is None:
+            st.caption({"BONUS": T("Bonus shares are added at Rs. 0 cost - there are no fees or tax to break down."),
+                        "DIVIDEND": T("Dividends are recorded as the cash credited after tax - there is nothing to break down.")}
+                       .get(row["side"], T("This sale was ignored because more units were sold than held, so there is no breakdown.")))
+            return
+        show_breakdown(b, "saved")
 
 
 def page_transactions():
@@ -1502,8 +1573,7 @@ def _stock_detail(sym: str) -> None:
                                "cost_per_unit": T("Cost / unit"), "held_days": T("Days held"),
                                "long_term_in_days": st.column_config.Column(
                                    T("Days to long-term"),
-                                   help=T("Days until the lot has been held more than {n} days (lower CGT rate). A dash means it already is.").format(
-                                       n=ui.num(tax.LONG_TERM_AFTER_DAYS, "d")))})
+                                   help=T("Days until the lot has been held one year (lower CGT rate). A dash means it already is."))})
         with right:
             st.markdown("**" + T("Transactions") + "**")
             table(
@@ -1572,21 +1642,23 @@ def page_holdings():
         else:
             table(
                 styled_table(res.realized, money={"sell_price": 2, "proceeds": 0, "cost_basis": 0, "est_cgt": 2},
-                             signed={"realized_pl": 0}, pcts=["realized_pct"], units=["units"],
-                             colored=["realized_pl", "realized_pct"], dates=["date"]),
+                             signed={"realized_pl": 0, "net_realized_pl": 0}, pcts=["realized_pct", "net_pct"],
+                             units=["units"], colored=["realized_pl", "realized_pct", "net_realized_pl", "net_pct"],
+                             dates=["date"]),
                 hide_index=True, alt=T("Closed sales with realized profit or loss"),
                 column_order=["date", "symbol", "units", "sell_price", "proceeds", "cost_basis",
-                              "realized_pl", "realized_pct", "est_cgt"],
+                              "realized_pl", "realized_pct", "est_cgt", "net_realized_pl", "net_pct"],
                 column_config={
                     "date": date_col(T("Date")), "symbol": T("Symbol"), "units": T("Units"), "sell_price": T("Sell price"),
                     "proceeds": T("Proceeds"), "cost_basis": T("Cost"), "realized_pl": T("Realized P/L"),
                     "realized_pct": T("Realized %"),
-                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on gains from shares held {n} days or less, {l} if held longer.").format(
-                        s=pct(tax.CGT_RATES["short_term"] * 100, sign=False), n=ui.num(tax.LONG_TERM_AFTER_DAYS, "d"),
-                        l=pct(tax.CGT_RATES["long_term"] * 100, sign=False))),
+                    "est_cgt": st.column_config.Column(T("Est. CGT"), help=T("{s} on profit from shares held less than one year, {l} if held one year or more. Worked out per purchase lot; a loss pays nothing.").format(
+                        s=rate_text(cgt_rates()["short_term"]), l=rate_text(cgt_rates()["long_term"]))),
+                    "net_realized_pl": st.column_config.Column(T("Net P/L"), help=T("Realized P/L minus the estimated CGT.")),
+                    "net_pct": T("Net %"),
                 })
-            st.caption(T("Realized P/L is before capital gains tax; after the estimated tax it is {x}.").format(
-                x=npr(summary["realized_pl_after_est_cgt"], sign=True)) + " " + T(tax.CGT_NOTE))
+            st.caption(T("Realized P/L is after fees and before capital gains tax; after the estimated tax it is {x}.").format(
+                x=npr(summary["realized_pl_after_est_cgt"], sign=True)) + " " + T("See each sale's breakdown on Transactions.") + " " + T(tax.CGT_NOTE))
 
     with right, card(height="stretch"):
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -2726,6 +2798,14 @@ def _pref(widget_key: str, setting: str, state_key: str | None = None) -> None:
         st.session_state[state_key] = v
 
 
+def _reset_cgt_rates() -> None:
+    """Button callback: back to the built-in CGT rates (nepse/tax.py)."""
+    for k, key in tax.SETTING_KEYS.items():
+        pct_value = round(tax.CGT_RATES[k] * 100, 4)
+        db.set_setting(key, str(pct_value))
+        st.session_state[f"set_{key}"] = pct_value
+
+
 def _set_api_key() -> None:
     st.session_state["api_key_value"] = st.session_state["set_api_key"]   # session only, never saved
 
@@ -2775,6 +2855,19 @@ def page_settings():
                       on_change=_pref, args=("set_auto", "auto_refresh"),
                       help=T("Only when prices could have changed: during trading hours, or if the saved prices are from before the last close."))
             price_status()
+        with card():
+            card_head(T("Capital gains tax (estimate)"), ":material/account_balance:")
+            rates = cgt_rates()
+            c = st.columns(2)
+            for col, k, label in ((c[0], "short_term", T("Held less than one year (%)")),
+                                  (c[1], "long_term", T("Held one year or more (%)"))):
+                key = tax.SETTING_KEYS[k]
+                col.number_input(label, min_value=0.0, max_value=tax.MAX_RATE * 100, step=0.5, format="%.2f",
+                                 value=round(rates[k] * 100, 4), key=f"set_{key}",
+                                 on_change=_pref, args=(f"set_{key}", key))
+            st.caption(T("Used for every CGT estimate in the app: worked out per purchase lot, only on profit, never on a loss or break-even. Check the rates against your broker bill; the Finance Act can change them."))
+            st.button(T("Use built-in rates"), icon=":material/restart_alt:", on_click=_reset_cgt_rates,
+                      key="set_cgt_reset")
         with card():
             card_head(T("Appearance"), ":material/contrast:")
             st.caption(T("Light or dark: open the ⋮ menu at the top right and choose System, Light or Dark. Dark is the designed default; System follows your device."))

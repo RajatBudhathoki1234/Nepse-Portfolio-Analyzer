@@ -11,6 +11,7 @@ import pandas as pd
 
 from nepse import fees as fee_rules
 from nepse import portfolio
+from nepse.breakdown import Breakdown, buy_breakdown, sell_breakdown
 from nepse.formatting import npr, pct
 from nepse.risk import THRESHOLDS
 
@@ -219,6 +220,8 @@ class TradePreview:
     cash: float | None = None                  # you pay (BUY) / you receive (SELL)
     sale_pl: float | None = None               # SELL only: realized P/L of this sale (FIFO)
     sale_cgt: float | None = None              # SELL only: estimated CGT of this sale
+    sale_net_pl: float | None = None           # SELL only: sale_pl - sale_cgt
+    breakdown: Breakdown | None = None         # itemised figures + formulas (nepse/breakdown.py)
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -227,7 +230,9 @@ class TradePreview:
 
 
 def trade_preview(tx: pd.DataFrame, side: str, symbol: str, trade_date, units: float,
-                  price: float, typed_fees: float = 0.0, auto_fees: bool = True, ui=EN) -> TradePreview:
+                  price: float, typed_fees: float = 0.0, auto_fees: bool = True, ui=EN,
+                  rates: dict | None = None) -> TradePreview:
+    """What saving this trade would do. `rates` = CGT rates (default tax.CGT_RATES)."""
     side, symbol = side.upper(), (symbol or "").strip().upper()
     held = portfolio.held_units(tx, symbol, on=trade_date) if symbol else 0.0
     p = TradePreview(side=side, held=held)
@@ -247,6 +252,8 @@ def trade_preview(tx: pd.DataFrame, side: str, symbol: str, trade_date, units: f
         p.fee_breakdown = fee_rules.trade_fees(p.amount)
         p.fees = p.fee_breakdown.total
     p.cash = p.amount + p.fees if side == "BUY" else p.amount - p.fees
+    if side == "BUY":
+        p.breakdown = buy_breakdown(units, price, p.fees, p.fee_breakdown, ui=ui)
     if side == "SELL" and symbol:
         if units > held + EPS:
             p.problems.append(ui.T("You hold {held} units of {sym} on {d}, so you can't sell {units}.").format(
@@ -256,8 +263,12 @@ def trade_preview(tx: pd.DataFrame, side: str, symbol: str, trade_date, units: f
             trial = pd.concat([before, pd.DataFrame([{
                 "id": 10**12, "trade_date": str(pd.Timestamp(trade_date).date()), "symbol": symbol,
                 "side": "SELL", "units": units, "price": price, "fees": p.fees}])], ignore_index=True)
-            sale = portfolio.compute_positions(trial).realized.iloc[-1]
+            trial_res = portfolio.compute_positions(trial, rates)
+            sale = trial_res.realized.iloc[-1]
             p.sale_pl, p.sale_cgt = float(sale["realized_pl"]), float(sale["est_cgt"])
+            p.sale_net_pl = float(sale["net_realized_pl"])
+            lots = trial_res.sale_lots[trial_res.sale_lots["tx_id"] == 10**12]
+            p.breakdown = sell_breakdown(sale.to_dict(), lots, p.fee_breakdown, ui=ui)
     return p
 
 
@@ -287,7 +298,7 @@ def position_detail(symbol: str, tx: pd.DataFrame, res: portfolio.PortfolioResul
     """Everything the stock detail panel shows, for one symbol.
 
     Each open lot also gets `held_days` and `long_term_in_days` (days until the lower long-term
-    CGT rate applies; 0 once it does).
+    CGT rate applies - one year after the purchase date; 0 once it does).
     """
     from nepse import tax
 
@@ -295,7 +306,7 @@ def position_detail(symbol: str, tx: pd.DataFrame, res: portfolio.PortfolioResul
     today = pd.Timestamp(today or pd.Timestamp.today().normalize())
     lots = res.lots[res.lots["symbol"] == sym].drop(columns="symbol").reset_index(drop=True)
     lots["held_days"] = [(today - pd.Timestamp(d)).days for d in lots["date"]]
-    lots["long_term_in_days"] = [max(tax.LONG_TERM_AFTER_DAYS + 1 - h, 0) for h in lots["held_days"]]
+    lots["long_term_in_days"] = [max((tax.long_term_from(d) - today).days, 0) for d in lots["date"]]
     row = valued[valued["symbol"] == sym]
     realized = res.realized[res.realized["symbol"] == sym] if not res.realized.empty else res.realized
     divs = res.dividends[res.dividends["symbol"] == sym] if not res.dividends.empty else res.dividends

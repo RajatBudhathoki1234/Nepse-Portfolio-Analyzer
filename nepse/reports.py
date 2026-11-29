@@ -38,8 +38,9 @@ def portfolio_report(summary: dict, valued: pd.DataFrame, realized: pd.DataFrame
           f"| Unrealized P/L | {_fmt(s['unrealized_pl'], 'signed')} ({_fmt(s['unrealized_pct'], 'pct')}) |",
           f"| Realized P/L | {_fmt(s['realized_pl'], 'signed')} |",
           f"| Dividends received | {_fmt(s['dividends_received'], 'rs')} |",
-          f"| Total P/L (before tax) | {_fmt(s['total_pl'], 'signed')} |",
-          f"| Estimated capital gains tax (estimate only, not deducted) | {_fmt(s['estimated_cgt'], 'rs')} |",
+          f"| Total P/L (after fees, before tax) | {_fmt(s['total_pl'], 'signed')} |",
+          f"| Estimated capital gains tax (estimate) | {_fmt(s['estimated_cgt'], 'rs')} |",
+          f"| Total P/L after estimated tax | {_fmt(s.get('total_pl_after_est_cgt', s['total_pl'] - s['estimated_cgt']), 'signed')} |",
           f"| Change since previous close | {_fmt(s['day_change'], 'signed')} |"]
     L += ["", "## Holdings", "", "| Symbol | Sector | Units | Avg cost | LTP | Value | Unrealized P/L | Return | Weight |",
           "|---|---|---|---|---|---|---|---|---|"]
@@ -49,15 +50,21 @@ def portfolio_report(summary: dict, valued: pd.DataFrame, realized: pd.DataFrame
                      f"| {_fmt(r.market_value, 'rs')} | {_fmt(r.unrealized_pl, 'signed')} | {_fmt(r.unrealized_pct, 'pct')} "
                      f"| {_fmt(r.weight_pct, 'w')} |")
     if realized is not None and not realized.empty:
-        L += ["", "## Realized sales", "", "| Date | Symbol | Units | Proceeds | Cost | Realized P/L |",
-              "|---|---|---|---|---|---|"]
+        L += ["", "## Realized sales", "",
+              "| Date | Symbol | Units | Proceeds after fees | Cost | P/L before tax | Est. CGT | Net P/L |",
+              "|---|---|---|---|---|---|---|---|"]
         for r in realized.itertuples():
+            cgt = getattr(r, "est_cgt", None)
+            net = getattr(r, "net_realized_pl", None)
             L.append(f"| {r.date} | {r.symbol} | {_fmt(r.units, 'u')} | {_fmt(r.proceeds, 'rs')} "
-                     f"| {_fmt(r.cost_basis, 'rs')} | {_fmt(r.realized_pl, 'signed')} |")
+                     f"| {_fmt(r.cost_basis, 'rs')} | {_fmt(r.realized_pl, 'signed')} | {_fmt(cgt, 'rs')} "
+                     f"| {_fmt(net, 'signed')} |")
     L += ["", "## Rule-based risk check",
           f"Score: **{assessment.get('score') if assessment.get('score') is not None else '—'}/100 "
           f"({assessment.get('level', 'Unknown')})**", ""]
     L += [f"- {f}" for f in assessment.get("flags", [])] or ["- No rule-based risk flags."]
-    L += ["", "## Notes", "- P/L figures are before capital gains tax; the tax figure is an estimate.",
+    L += ["", "## Notes", "- P/L figures include trade fees (broker commission, SEBON fee, DP charge) once. "
+          "Capital gains tax is estimated per purchase lot (less than one year / one year or more) "
+          "and subtracted only in the after-tax lines; your broker's figure may differ.",
           "- Prices come only from the downloaded source; nothing is estimated.", "", f"*{DISCLAIMER}*", ""]
     return "\n".join(L)

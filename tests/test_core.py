@@ -268,9 +268,98 @@ def test_cgt_on_hand_check_example_and_summary():
     assert s["total_pl"] == pytest.approx(7_878 + 10_252)   # the estimate is never subtracted
 
 
-def test_long_term_boundary():
+def test_long_term_boundary_is_one_year_after_purchase():
     from nepse import tax
-    assert not tax.is_long_term(365) and tax.is_long_term(366)
+    assert not tax.is_long_term("2024-03-10", "2025-03-09")   # 364 days: less than one year
+    assert tax.is_long_term("2024-03-10", "2025-03-10")       # exactly one year -> long term
+    assert tax.holding_days("2024-03-10", "2025-03-10") == 365
+    # Leap day: the anniversary of 2024-02-29 is 2025-02-28 (pandas DateOffset), held 365 days.
+    assert not tax.is_long_term("2024-02-29", "2025-02-27") and tax.is_long_term("2024-02-29", "2025-02-28")
+
+
+# ------------------------------------------------------------ BUY / SELL breakdown (checked by hand)
+def test_buy_and_sell_breakdown_match_hand_calculation():
+    """BUY 100 @ 500 and SELL 100 @ 600 the same day, fees from the rate table.
+
+    Buy:  50,000 x 0.36% = 180.00 + SEBON 7.50 + DP 25.00 = 212.50 -> cost 50,212.50 (502.125 / share)
+    Sell: 60,000 x 0.33% = 198.00 + SEBON 9.00 + DP 25.00 = 232.00 -> proceeds 59,768.00
+          profit 59,768.00 - 50,212.50 = 9,555.50; CGT 7.5% = 716.6625 -> 716.66
+          net proceeds 59,051.34; net P/L 8,838.84; return 8,838.84 / 50,212.50 = 17.6029%
+    """
+    from nepse import insights
+    buy = insights.trade_preview(tx_frame([]), "BUY", "NABIL", "2025-01-01", 100, 500).breakdown
+    assert buy.figures["fees"] == pytest.approx(212.50)
+    assert buy.figures["cost"] == pytest.approx(50_212.50)
+    assert buy.figures["cost_per_share"] == pytest.approx(502.125)
+    tx = tx_frame([(1, "2025-01-01", "NABIL", "BUY", 100, 500, 212.50)])
+    p = insights.trade_preview(tx, "SELL", "NABIL", "2025-01-01", 100, 600)
+    f = p.breakdown.figures
+    assert f["fees"] == pytest.approx(232.00) and f["proceeds"] == pytest.approx(59_768.00)
+    assert f["profit"] == pytest.approx(9_555.50)
+    assert f["cgt"] == pytest.approx(716.66)
+    assert f["net_proceeds"] == pytest.approx(59_051.34)
+    assert f["net_pl"] == pytest.approx(8_838.84)
+    assert f["net_pct"] == pytest.approx(17.6029, abs=1e-4)
+    assert p.sale_net_pl == pytest.approx(8_838.84)
+    labels = [l.label for l in p.breakdown.lines]
+    assert "Broker commission (0.33%)" in labels and "DP charge" in labels
+
+
+def test_cgt_per_lot_shows_dates_days_term_and_rate():
+    tx = tx_frame([(1, "2024-01-01", "NABIL", "BUY", 100, 500, 0),    # long term on 2025-09-01
+                   (2, "2025-06-01", "NABIL", "BUY", 100, 800, 0),    # short term, sold at a loss
+                   (3, "2025-09-01", "NABIL", "SELL", 150, 700, 0)])
+    res = portfolio.compute_positions(tx)
+    lots = res.sale_lots
+    assert list(lots["buy_date"].astype(str)) == ["2024-01-01", "2025-06-01"]
+    assert list(lots["holding_days"]) == [609, 92]
+    assert list(lots["term"]) == ["long", "short"] and list(lots["rate"]) == [0.05, 0.075]
+    assert list(lots["taxable_profit"]) == pytest.approx([20_000, -5_000])   # 70,000-50,000; 35,000-40,000
+    assert list(lots["est_cgt"]) == pytest.approx([1_000, 0])              # the losing lot pays nothing
+    r = res.realized.iloc[0]
+    assert r["realized_pl"] == pytest.approx(15_000) and r["est_cgt"] == pytest.approx(1_000)
+    assert r["net_realized_pl"] == pytest.approx(14_000) and r["net_proceeds"] == pytest.approx(1_04_000)
+
+
+def test_loss_and_break_even_sales_pay_no_cgt():
+    loss = tx_frame([(1, "2025-01-01", "NTC", "BUY", 10, 500, 0), (2, "2025-02-01", "NTC", "SELL", 10, 400, 0)])
+    even = tx_frame([(1, "2025-01-01", "NTC", "BUY", 10, 500, 0), (2, "2025-02-01", "NTC", "SELL", 10, 500, 0)])
+    for tx in (loss, even):
+        r = portfolio.compute_positions(tx).realized.iloc[0]
+        assert r["est_cgt"] == 0 and r["net_realized_pl"] == r["realized_pl"]
+
+
+def test_configured_cgt_rates_are_used_and_bad_ones_ignored():
+    from nepse import tax
+    tx = tx_frame([(1, "2025-01-01", "NABIL", "BUY", 10, 100, 0), (2, "2025-02-01", "NABIL", "SELL", 10, 200, 0)])
+    r = portfolio.compute_positions(tx, {"short_term": 0.10}).realized.iloc[0]
+    assert r["est_cgt"] == pytest.approx(100)              # 1,000 x 10%
+    assert tax.check_rates({"short_term": 7.5, "long_term": "x"}) == tax.CGT_RATES   # 750% / text rejected
+    saved = {"cgt_short_pct": "10", "cgt_long_pct": "2.5"}
+    assert tax.rates_from_settings(lambda k, d=None: saved.get(k, d)) == {"short_term": 0.10, "long_term": 0.025}
+
+
+def test_saved_fees_split_only_when_they_match_the_rate_table():
+    from nepse import breakdown
+    assert breakdown.split_fees(50_000, 212.50).commission == pytest.approx(180.00)
+    assert breakdown.split_fees(50_000, 300.00) is None     # typed from a bill: split unknown, not guessed
+    b = breakdown.buy_breakdown(100, 500, 300.00)
+    assert [l.label for l in b.lines][:2] == ["Purchase amount", "Total fees"]
+    assert b.figures["cost"] == pytest.approx(50_300)
+
+
+def test_saved_sell_row_breakdown_matches_realized_and_summary_net_total():
+    from nepse import breakdown
+    res = portfolio.compute_positions(HAND_CHECK)
+    b = breakdown.for_transaction(HAND_CHECK.iloc[3].to_dict(), res.realized, res.sale_lots)
+    assert b.figures["profit"] == pytest.approx(10_252) and b.figures["cgt"] == pytest.approx(768.90)
+    assert len(b.lots) == 2                                   # 100 from lot 1, 20 from lot 2
+    assert breakdown.for_transaction(HAND_CHECK.iloc[2].to_dict(), res.realized, res.sale_lots) is None  # bonus
+    v = portfolio.value_holdings(res.holdings, pd.DataFrame({"symbol": ["NABIL"], "ltp": [550.0],
+                                                             "prev_close": [540.0]}))
+    s = portfolio.summarize(v, res.realized)
+    assert s["total_pl"] == pytest.approx(7_878 + 10_252)                  # before tax, fees counted once
+    assert s["total_pl_after_est_cgt"] == pytest.approx(7_878 + 10_252 - 768.90)   # tax subtracted once
 
 
 # ------------------------------------------------------------ MeroShare import
@@ -379,7 +468,7 @@ def test_filter_transactions_and_position_detail():
     d = insights.position_detail("nabil", HAND_CHECK, res, v, today="2026-03-05")
     assert d["realized_pl"] == pytest.approx(10_252) and len(d["lots"]) == 2
     assert list(d["lots"]["held_days"]) == [365, 277]     # lot 2 from 2025-03-05, bonus 2025-06-01
-    assert list(d["lots"]["long_term_in_days"]) == [1, 89]  # long term once held MORE than 365 days
+    assert list(d["lots"]["long_term_in_days"]) == [0, 88]  # long term from 2026-03-05 / 2026-06-01
     assert list(d["transactions"]["id"]) == [4, 3, 2, 1]  # newest first
 
 
@@ -471,7 +560,7 @@ def _ui_strings():
     from nepse import fees, tax
     root = Path(__file__).parent.parent
     out = set()
-    for f in ("app.py", "nepse/insights.py"):
+    for f in ("app.py", "nepse/insights.py", "nepse/breakdown.py"):
         for node in ast.walk(ast.parse((root / f).read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
                 fn = node.func

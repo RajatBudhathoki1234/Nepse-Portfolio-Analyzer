@@ -911,3 +911,92 @@ NE.update({
 NE.update({
     "All terms: Glossary, at the top of every page.": "सबै शब्द: हरेक पेजको माथि 'शब्दकोश' मा।",
 })
+
+# ---- Nov 28: CGT by holding period and BUY/SELL breakdowns (Transactions page)
+NE.update({
+    "(estimate)": "(अनुमान)",
+    "A lot sold at a loss pays no CGT; its loss is not offset against the other lots.":
+        "नोक्सानमा बेचिएको लटमा CGT लाग्दैन; त्यसको नोक्सान अरू लटसँग मिलान गरिँदैन।",
+    "Acquisition cost (FIFO)": "खरिद लागत (FIFO)",
+    "Acquisition cost (FIFO, earliest shares first): {parts} = {x}": "खरिद लागत (FIFO, पहिले किनेको सेयर पहिले): {parts} = {x}",
+    "Acquisition cost (FIFO, earliest shares first): {x}": "खरिद लागत (FIFO, पहिले किनेको सेयर पहिले): {x}",
+    "After est. CGT {x}": "अनुमानित CGT पछि {x}",
+    "Bonus shares are added at Rs. 0 cost - there are no fees or tax to break down.":
+        "बोनस सेयर रु. ० लागतमा थपिन्छ - शुल्क वा करको विवरण छैन।",
+    "Bonus shares have a cost of Rs. 0, so their whole share of the proceeds is profit.":
+        "बोनस सेयरको लागत रु. ० हुन्छ, त्यसैले बिक्री रकममा तिनको पूरै भाग नाफा हो।",
+    "Broker commission: {a} × {r} = {raw}, below the minimum, so {x}": "ब्रोकर कमिसन: {a} × {r} = {raw}, न्यूनतमभन्दा कम, त्यसैले {x}",
+    "Broker commission: {a} × {r} = {x}": "ब्रोकर कमिसन: {a} × {r} = {x}",
+    "Buy breakdown": "खरिद विवरण",
+    "CGT by purchase lot": "खरिद लट अनुसार CGT",
+    "CGT {g} × {r} = {x}": "CGT {g} × {r} = {x}",
+    "Capital gains tax (estimate)": "पुँजीगत लाभ कर (अनुमान)",
+    "Capital gains tax for each purchase lot sold": "बेचिएको हरेक खरिद लटको पुँजीगत लाभ कर",
+    "DP charge: flat {x} per scrip per trade": "डीपी शुल्क: प्रति स्क्रिप प्रति कारोबार एकमुष्ट {x}",
+    "Days until the lot has been held one year (lower CGT rate). A dash means it already is.":
+        "लट एक वर्ष राखिन बाँकी दिन (कम CGT दर)। ड्यास भनेको पहिले नै दीर्घकालीन भइसक्यो।",
+    "Dividends are recorded as the cash credited after tax - there is nothing to break down.":
+        "लाभांश कर कटेर खातामा आएको नगदका रूपमा राखिन्छ - विवरण छुट्याउनु पर्दैन।",
+    "Effective cost per share": "प्रति सेयर वास्तविक लागत",
+    "Effective cost per share: {c} ÷ {u} units = {x}": "प्रति सेयर वास्तविक लागत: {c} ÷ {u} कित्ता = {x}",
+    "Est. CGT: {parts} = {x}": "अनुमानित CGT: {parts} = {x}",
+    "Held less than one year (%)": "एक वर्षभन्दा कम राखेको (%)",
+    "Held one year or more (%)": "एक वर्ष वा बढी राखेको (%)",
+    "Holding": "अवधि",
+    "Long term": "दीर्घकालीन",
+    "Lot {n}: {u} units bought {b}, sold {s}, held {d} days → {term}, rate {r}":
+        "लट {n}: {u} कित्ता {b} मा किनेको, {s} मा बेचेको, {d} दिन राखेको → {term}, दर {r}",
+    "Net %": "खुद %",
+    "Net P/L": "खुद नाफा/नोक्सान",
+    "Net realized P/L": "खुद प्राप्त नाफा/नोक्सान",
+    "Net realized P/L: {pl} − {t} = {x}": "खुद प्राप्त नाफा/नोक्सान: {pl} − {t} = {x}",
+    "Net selling proceeds": "खुद बिक्री रकम",
+    "Net selling proceeds: {p} − {t} = {x}": "खुद बिक्री रकम: {p} − {t} = {x}",
+    "Proceeds after fees": "शुल्कपछिको बिक्री रकम",
+    "Proceeds after fees: {a} − {f} = {x}": "शुल्कपछिको बिक्री रकम: {a} − {f} = {x}",
+    "Profit before tax": "कर अघिको नाफा",
+    "Profit before tax minus the estimated CGT.": "कर अघिको नाफाबाट अनुमानित CGT घटाएर।",
+    "Profit before tax: {p} − {c} = {x}": "कर अघिको नाफा: {p} − {c} = {x}",
+    "Purchase amount": "खरिद रकम",
+    "Purchase amount: {u} units × {p} = {x}": "खरिद रकम: {u} कित्ता × {p} = {x}",
+    "Rate": "दर",
+    "Realized P/L is after fees and before capital gains tax; after the estimated tax it is {x}.":
+        "प्राप्त नाफा/नोक्सान शुल्कपछि र पुँजीगत लाभ कर अघिको हो; अनुमानित कर पछि यो {x} हुन्छ।",
+    "Realized P/L minus the estimated CGT.": "प्राप्त नाफा/नोक्सानबाट अनुमानित CGT घटाएर।",
+    "Return (after est. CGT)": "प्रतिफल (अनुमानित CGT पछि)",
+    "Return before tax: {x}.": "कर अघिको प्रतिफल: {x}।",
+    "Return: {pl} ÷ {c} × 100 = {x}": "प्रतिफल: {pl} ÷ {c} × १०० = {x}",
+    "SEBON fee: {a} × {r} = {x}": "सेबोन शुल्क: {a} × {r} = {x}",
+    "See each sale's breakdown on Transactions.": "हरेक बिक्रीको विवरण 'कारोबार' पेजमा हेर्नुहोस्।",
+    "Sell breakdown": "बिक्री विवरण",
+    "Selling amount": "बिक्री रकम",
+    "Selling amount: {u} units × {p} = {x}": "बिक्री रकम: {u} कित्ता × {p} = {x}",
+    "Share of proceeds": "बिक्री रकमको भाग",
+    "Short term": "अल्पकालीन",
+    "Short term (held less than one year): {s}. Long term (one year or more): {l}. No CGT on a loss or break-even.":
+        "अल्पकालीन (एक वर्षभन्दा कम राखेको): {s}। दीर्घकालीन (एक वर्ष वा बढी): {l}। नोक्सान वा बराबरमा CGT लाग्दैन।",
+    "Showing {a} of {b} · select a row to see its breakdown or delete it":
+        "{b} मध्ये {a} देखाइएको · विवरण हेर्न वा मेटाउन एउटा पङ्क्ति छान्नुहोस्",
+    "Sold": "बेचेको",
+    "Taxable profit": "करयोग्य नाफा",
+    "This sale was ignored because more units were sold than held, so there is no breakdown.":
+        "राखेकोभन्दा बढी कित्ता बेचिएकाले यो बिक्री गणनामा लिइएन, त्यसैले विवरण छैन।",
+    "Total acquisition cost": "कुल खरिद लागत",
+    "Total acquisition cost: {a} + {f} = {x}": "कुल खरिद लागत: {a} + {f} = {x}",
+    "Total fees: {c} + {s} + {d} = {x}": "कुल शुल्क: {c} + {s} + {d} = {x}",
+    "Total fees: {x}, as entered (the split into commission, SEBON fee and DP charge is not known)":
+        "कुल शुल्क: {x}, तपाईंले राखेअनुसार (कमिसन, सेबोन शुल्क र डीपी शुल्कको बाँडफाँट थाहा छैन)",
+    "Unrealized {u} + realized {r} + dividends {d}, after fees and before tax. Estimated capital gains tax on sales: {x}; after it: {n}.":
+        "अप्राप्त {u} + प्राप्त {r} + लाभांश {d}, शुल्कपछि र कर अघि। बिक्रीमा अनुमानित पुँजीगत लाभ कर: {x}; त्यसपछि: {n}।",
+    "Use built-in rates": "एपकै दर प्रयोग गर्नुहोस्",
+    "Used for every CGT estimate in the app: worked out per purchase lot, only on profit, never on a loss or break-even. Check the rates against your broker bill; the Finance Act can change them.":
+        "एपका सबै CGT अनुमानमा प्रयोग हुन्छ: हरेक खरिद लट अनुसार, नाफामा मात्र, नोक्सान वा बराबरमा कहिल्यै होइन। दरहरू आफ्नो ब्रोकर बिलसँग मिलाउनुहोस्; आर्थिक ऐनले यी बदल्न सक्छ।",
+    "View calculation breakdown": "हिसाबको विस्तृत विवरण हेर्नुहोस्",
+    "long term": "दीर्घकालीन",
+    "no profit, so CGT {x}": "नाफा छैन, त्यसैले CGT {x}",
+    "short term": "अल्पकालीन",
+    "taxable profit {p} − {c} = {g}": "करयोग्य नाफा {p} − {c} = {g}",
+    "{s} on profit from shares held less than one year, {l} if held one year or more. Worked out per purchase lot; a loss pays nothing.":
+        "एक वर्षभन्दा कम राखेको सेयरको नाफामा {s}, एक वर्ष वा बढी राखेकोमा {l}। हरेक खरिद लट अनुसार हिसाब; नोक्सानमा केही लाग्दैन।",
+    "{what} {sym} on {d}": "{d} मा {what} {sym}",
+})
