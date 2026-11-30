@@ -358,7 +358,8 @@ def test_transactions_without_any_sale_render(make):
     run, _ = make("priced")
     at = run("page_transactions")
     tx = at.dataframe[0].value
-    assert tx["est_cgt"].isna().all() if tx["est_cgt"].dtype != object else (tx["est_cgt"] == "—").all()
+    # numeric NaN, or the "—" text (object dtype in pandas 2, "str" dtype in pandas 3)
+    assert tx["est_cgt"].isna().all() or (tx["est_cgt"].astype(object) == "—").all()
 
 
 def test_holdings_realized_table_has_net_columns(make):
