@@ -199,3 +199,43 @@ Then compare the dashboard with section 2a.
 | A scripted edit broke two Nepali translations | the translation test failed; fixed by hand |
 | Moving the title under Streamlit's top bar hid it; the click-through fix first blocked the header buttons | top bar transparent, buttons re-enabled; hit-tested |
 | `axe-core` download blocked by the sandbox | only a custom subset of accessibility checks was run (stated above) |
+
+## 11. Phase 6 final audit (1 Dec 2026)
+
+**Automated tests:** 509 passed, 0 failed, 0 warnings - in normal file order, in reversed file order and in a shuffled
+order (before the fix the reversed order had 9 failures). New: `tests/test_end_to_end.py` (6), `tests/conftest.py`.
+
+**Hand-checked money (locked into tests):**
+
+| Case | Calculation | Result |
+|---|---|---|
+| Paper buy 10 NABIL @ 398 | 3,980 + commission 14.33 + SEBON 0.60 + DP 25 | cash 1,00,000 - 4,019.93 = 95,980.07 |
+| Paper sell-all 10 @ 480 | 4,800 - (17.28 + 0.72 + 25) = 4,757.00; FIFO cost 4,019.93; gain 737.07; CGT 5% | 36.85; cash 1,00,700.22 = start + realized after CGT 700.22 |
+| Partial sell 20 of 50 @ 455 (test_paper) | FIFO cost 7,999.85; gain 1,041.03; CGT 5% | 52.05; cash 88,989.21 |
+| Stop-loss sell 50 @ 300 (test_paper) | 14,918.75 - 19,999.62 | loss 5,080.87 >= 5,000 limit -> next buy refused, sell allowed |
+| TMS preview 50 UPPER @ limit 180 | 9,000 + 32.40 + 1.35 + 25 | estimated charges 58.75 |
+| Insufficient cash / holdings, allocation 19.9% > 15%, daily limit 30,580 > 30,000, sell-all | test_paper | refused with the stated reason |
+
+**Unverified rates and simulation differences:** broker commission slabs, SEBON 0.015%, DP Rs. 25 and the CGT periods
+are built-in values to verify against a broker bill. Paper cash settles immediately (NEPSE settles T+2); fills are at
+the downloaded LTP (no order book, slippage, partial fills, circuit limits, minimum lot); cost is FIFO (brokers use
+WACC for CGT); CGT is not included in TMS previews.
+
+**Security:** `.gitignore` covers `data/`, `*.db`, `.env`, `.streamlit/secrets.toml`; git tracks no database, backup or
+key (only the placeholder in `secrets.toml.example`). Demo databases are refused in production (marker + file name).
+Paper trading never reads or writes `transactions` (source check + byte-for-byte tests). TMS code has no login,
+typing, clicking, page reading or submission path (source check); secrets are scrubbed from logs.
+
+**Scheduled tasks (final, 1 Dec 2026):** all three run the Desktop project and database (README *Scheduled task
+migration*). Before the move: a backup of the Desktop database made with SQLite's backup API (integrity ok, row counts
+identical in all 31 tables) and XML exports of the three task definitions. After the move, Alerts and Weekly Review were
+started once: both LastTaskResult 0, Alerts logged run 12 in the Desktop database ("0 new" - no duplicate alerts),
+Weekly Review skipped (report for the week already exists). The 57 "missed runs" on Conditional Orders on 30 Nov/1 Dec
+were the computer sleeping (Windows Kernel-Power sleep/wake events 20:05-00:46 local); runs resumed after wake.
+
+**Live market session, Tue 1 Dec 2026:** first real scheduled checks in the real database at 11:37 and 11:50 NPT -
+prices downloaded from ShareSansar, 3 active instructions checked, 0 triggered. ShareSansar still reported market date
+2026-11-30 at that time, so prices counted as stale for the open session and nothing could trigger (stale-price guard
+confirmed on live data). **Not verified by the developer:** a check with ShareSansar reporting the same day's market
+date, a real trigger, and a Windows notification seen on screen (`python scripts\run_conditional_orders.py
+--test-notification`) - these need the user at the computer.

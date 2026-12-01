@@ -33,6 +33,7 @@ def build(target: Path, source: Path | None) -> dict:
     if target.exists():
         target.unlink()
     db = PortfolioDB(target)                     # creates the current schema
+    db.set_setting("database_kind", "demo")      # scheduled (production) mode refuses it
     db.set_setting("auto_refresh", "0")
     copied = {}
     if source and source.exists():

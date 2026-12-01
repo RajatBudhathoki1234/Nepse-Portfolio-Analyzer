@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from nepse import tax
+from nepse import fees, tax
 
 
 @dataclass
@@ -246,6 +246,89 @@ def _empty_lots() -> pd.DataFrame:
 def _empty_dividends() -> pd.DataFrame:
     return pd.DataFrame({"date": pd.Series(dtype=object), "symbol": pd.Series(dtype=str),
                          "amount": pd.Series(dtype=float)})
+
+
+HOLDINGS_TABLE_COLUMNS = ["symbol", "units", "avg_cost", "cost_basis", "prev_close", "prev_value", "ltp",
+                          "market_value", "day_change", "day_pct", "unrealized_pl", "unrealized_pct", "dividends",
+                          "total_return", "total_return_pct", "weight_pct", "sell_charges", "est_cgt",
+                          "net_liquidation", "sector"]
+
+
+def holdings_table(valued: pd.DataFrame, lots: pd.DataFrame, sell_date=None,
+                   rates: dict | None = None) -> tuple[pd.DataFrame, dict]:
+    """Current holdings with MeroShare-style columns, plus the Grand Total row (as a dict).
+
+    Per stock (needs a downloaded LTP; otherwise every price-based figure is NaN, never guessed):
+      prev_value       units x previous close (NaN without a previous close)
+      day_change/pct   market value - prev_value ; / prev_value x 100
+      total_return     unrealized P/L + dividends received on this stock ; % of its cost
+      sell_charges     broker commission + SEBON + DP (nepse/fees.py) on units x LTP, if sold today
+      est_cgt          CGT if every remaining FIFO lot were sold on `sell_date` at LTP: each lot gets its
+                       share of the after-charges proceeds, its own holding period, and gains/losses are
+                       netted within the stock's sale (nepse/tax.py, same rule as real sales)
+      net_liquidation  market value - sell_charges - est_cgt
+    Grand Total: sums of money columns over the stocks they are known for; percentages from those
+    sums (day % = total day change / total prev value, never a sum of percentages). `cost_basis`
+    covers every holding; the price-based totals only priced ones (listed in `unpriced`).
+    """
+    sell_date = pd.Timestamp(sell_date or pd.Timestamp.today()).normalize()
+    cols = HOLDINGS_TABLE_COLUMNS
+    if valued is None or valued.empty:
+        return pd.DataFrame(columns=cols), {}
+    rates_now, _, _ = tax.rates_for(sell_date, rates)
+    df = valued.copy()
+    df["prev_value"] = df["units"] * df["prev_close"].where(df["ltp"].notna())
+    df["day_change"] = df["market_value"] - df["prev_value"]
+    df["day_pct"] = df["day_change"] / df["prev_value"].where(df["prev_value"] > 0) * 100
+    df["total_return"] = df["unrealized_pl"] + df["dividends"]
+    df["total_return_pct"] = df["total_return"] / df["cost_basis"].where(df["cost_basis"] > 0) * 100
+    charges, cgts = [], []
+    for r in df.itertuples():
+        if pd.isna(r.ltp) or not r.market_value or r.market_value <= 0:
+            charges.append(float("nan"))
+            cgts.append(float("nan"))
+            continue
+        fee = fees.trade_fees(float(r.market_value)).total
+        proceeds = float(r.market_value) - fee
+        mine = lots[lots["symbol"] == r.symbol] if lots is not None and not lots.empty else lots
+        gains, terms = [], []
+        for lot in (mine.itertuples() if mine is not None else []):
+            share = proceeds * lot.units / r.units
+            gains.append(share - lot.cost)
+            terms.append("long" if tax.is_long_term(lot.date, sell_date) else "short")
+        cgt, _, _ = tax.sale_cgt(gains, terms, rates_now) if gains else (0.0, [], {})
+        charges.append(fee)
+        cgts.append(cgt)
+    df["sell_charges"] = charges
+    df["est_cgt"] = cgts
+    df["net_liquidation"] = df["market_value"] - df["sell_charges"] - df["est_cgt"]
+
+    priced = df[df["ltp"].notna()]
+    with_prev = priced[priced["prev_value"].notna()]
+    s = lambda d, c: float(d[c].sum()) if not d.empty else None   # noqa: E731
+    pct_of = lambda a, b: a / b * 100 if a is not None and b else None   # noqa: E731
+    priced_cost = s(priced, "cost_basis")
+    total = {
+        "symbol": "TOTAL",
+        "cost_basis": float(df["cost_basis"].sum()),
+        "prev_value": s(with_prev, "prev_value"),
+        "market_value": s(priced, "market_value"),
+        "day_change": s(with_prev, "day_change"),
+        "unrealized_pl": s(priced, "unrealized_pl"),
+        "dividends": float(df["dividends"].sum()),
+        "total_return": s(priced, "total_return"),
+        "weight_pct": 100.0 if not priced.empty else None,
+        "sell_charges": s(priced, "sell_charges"),
+        "est_cgt": s(priced, "est_cgt"),
+        "net_liquidation": s(priced, "net_liquidation"),
+        "priced_cost": priced_cost,
+        "unpriced": sorted(df.loc[df["ltp"].isna(), "symbol"]),
+        "no_prev_close": sorted(priced.loc[priced["prev_value"].isna(), "symbol"]),
+    }
+    total["day_pct"] = pct_of(total["day_change"], total["prev_value"])
+    total["unrealized_pct"] = pct_of(total["unrealized_pl"], priced_cost)
+    total["total_return_pct"] = pct_of(total["total_return"], priced_cost)
+    return df[cols], total
 
 
 def kpi_figures(summary: dict, valued: pd.DataFrame, tx: pd.DataFrame) -> dict:

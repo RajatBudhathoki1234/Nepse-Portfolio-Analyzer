@@ -33,8 +33,12 @@ def _wrapper(tmp_path: Path, key: str | None, extra: tuple = ()) -> Path:
 
 @pytest.fixture()
 def make(tmp_path, monkeypatch):
-    """make(state, key=None) -> run(page, **session) ; state in {'empty', 'noprices', 'priced', 'prices_only'}."""
+    """make(state, key=None) -> run(page, **session) ; state in {'empty', 'noprices', 'priced', 'prices_only'}.
+    AppTest runs app.py inside this pytest process: the wrapper stubs nepse.ai.find_api_key and app.py may reload the
+    nepse modules. Both are undone after each test, so later tests see the real modules in any order."""
+    from nepse import ai as _ai
     from nepse.db import PortfolioDB, utc_now_iso
+    monkeypatch.setattr(_ai, "find_api_key", _ai.find_api_key)       # restored at teardown
 
     def _make(state: str, key: str | None = None, extra: tuple = ()):
         dbp = tmp_path / f"{state}.db"
@@ -63,7 +67,7 @@ def make(tmp_path, monkeypatch):
             assert not at.exception, [e.value for e in at.exception]
             return at
         return run, db
-    return _make
+    yield _make                                  # modules are restored by tests/conftest.py
 
 
 def _btn(at, key):
@@ -269,7 +273,7 @@ def test_tables_show_dash_for_missing_and_arrows_for_gains(make):
     at = run("page_holdings")
     hold = at.dataframe[0].value
     assert list(hold["symbol"]) == ["NABIL", "UPPER"]                  # largest value first (60,000 > 9,000)
-    assert list(hold.columns[:4]) == ["symbol", "market_value", "unrealized_pl", "unrealized_pct"]
+    assert list(hold.columns[:4]) == ["symbol", "units", "avg_cost", "cost_basis"]   # MeroShare order
 
 
 def test_dashboard_header_says_how_you_are_doing(make):
@@ -410,3 +414,75 @@ def test_total_pl_card_says_realized_only_without_prices_even_with_cgt(make):
     db.add_transaction("2025-06-10", "NABIL", "SELL", 40, 650, 122.50)
     card = {m.label: m for m in run("page_dashboard").metric}["Total profit / loss"]
     assert card.value == "+Rs. 10,878" and card.delta == "After est. CGT +Rs. 10,437"
+
+
+# ------------------------------------------------------------ portfolio alerts page
+@pytest.mark.parametrize("lang", ["en", "ne"])
+def test_alerts_page_renders_and_check_now_stores_alerts(make, lang):
+    run, db = make("priced")
+    at = run("page_alerts", lang=lang)
+    assert _btn(at, "al_check") is not None
+    at = _btn(at, "al_check").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert db.unread_alert_count() > 0                          # NABIL 86.96% of the portfolio, etc.
+    text = _texts(at)
+    if lang == "ne":
+        assert "पोर्टफोलियो सूचना" in at.title[0].value and "गम्भीर" in "\n".join(m.label for m in at.metric)
+    else:
+        assert "NABIL is 86.96% of your priced portfolio" in text
+    for view in ("history", "settings"):
+        at.session_state["al_view"] = view
+        at.run()
+        assert not at.exception, [e.value for e in at.exception]
+
+
+def test_alerts_page_without_prices_says_so(make):
+    run, db = make("noprices")
+    at = _btn(run("page_alerts"), "al_check").click().run()
+    assert "no prices have been downloaded yet" in _texts(at)
+
+
+# ------------------------------------------------------------ holdings Grand Total row
+def test_holdings_grand_total_row_is_separate_and_portfolio_level(make):
+    # NABIL 100 @ 500, LTP 600 / prev 590 ; UPPER 50 @ 200, LTP 180 / prev 182
+    # prev value 59,000 + 9,100 = 68,100 ; value 69,000 ; day +900 = +1.32% ; unrealized +9,000 / 60,000 = +15.00%
+    run, _ = make("priced")
+    at = run("page_holdings")
+    hold, tot = at.dataframe[0].value, at.dataframe[1].value
+    assert list(hold["symbol"]) == ["NABIL", "UPPER"] and len(tot) == 1      # total is not a stock row
+    t = tot.iloc[0]
+    assert t["symbol"] == "Total" and t["units"] == "" and t["ltp"] == "" and t["sector"] == ""
+    assert t["market_value"] == "Rs. 69,000" and t["prev_value"] == "Rs. 68,100" and t["cost_basis"] == "Rs. 60,000"
+    assert t["day_change"].endswith("+Rs. 900") and t["day_pct"].endswith("+1.32%")
+    assert t["unrealized_pl"].endswith("+Rs. 9,000") and t["unrealized_pct"].endswith("+15.00%")
+    assert t["weight_pct"] == "100.00%"
+    assert "Grand total: percentages are worked out from the totals" in _texts(at)
+
+
+def test_holdings_grand_total_without_prices_and_in_nepali(make):
+    run, _ = make("noprices")
+    at = run("page_holdings")
+    t = at.dataframe[1].value.iloc[0]
+    assert t["market_value"] == "" and t["cost_basis"] == "Rs. 60,000"       # unknown, never Rs. 0
+    assert "No downloaded price for NABIL, UPPER" in _texts(at)
+    run, _ = make("priced")
+    t = run("page_holdings", lang="ne").dataframe[1].value.iloc[0]
+    assert t["symbol"] == "जम्मा"
+    assert t["market_value"] == "रु. ६९,०००"
+
+
+# ------------------------------------------------------------ weekly review page
+def test_weekly_page_empty_then_with_a_saved_report(make, tmp_path):
+    run, db = make("priced")
+    at = run("page_weekly")
+    assert _btn(at, "wk_go") is not None and "No weekly report yet" in _texts(at)
+    path = tmp_path / "weekly_portfolio_2026-11-27.html"
+    path.write_text("<!DOCTYPE html><html><body><h1>Weekly Portfolio Report</h1></body></html>", encoding="utf-8")
+    db.save_weekly_report("2026-11-27", "2026-11-20", "ok", str(path), False,
+                          {"week_return_pct": 1.5, "nepse_week_return_pct": 0.5})
+    db.start_report_run("scheduled", "ok", "Report saved")
+    at = run("page_weekly")
+    assert "No weekly report yet" not in _texts(at)
+    assert any(b.label == "Download HTML report" for b in at.get("download_button"))
+    at = run("page_weekly", lang="ne")
+    assert "साप्ताहिक समीक्षा" in at.title[0].value

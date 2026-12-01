@@ -88,3 +88,153 @@ Two or three lines per session: what I asked, what went wrong, what I changed.
 - Tests: 129 → 191 (all pass, also in a fresh `git archive` copy). New: `tests/test_frontend.py` (helpers, AA contrast for every text token,
   no Markdown headings) and `tests/test_frontend_ui.py` (AppTest render tests for every new first-run,
   empty, error, no-key and no-price state, with the Claude key lookup stubbed - no network).
+
+## Nov 30 - portfolio alerts (Layer 6: unattended runs)
+- Asked for automatic alerts: 9 configurable rules, severities, statuses, dedupe, history filters, sidebar
+  count, a standalone Task Scheduler script in Nepal time, Check alerts now, run log, no overlapping runs.
+- Built `nepse/alerts.py` (pure `evaluate()` over the same `valued` frame the pages use, `run_check()` with
+  an SQLite lock and run log), 4 additive tables in `db.py`, `scripts/run_alerts.py`, a Portfolio alerts page.
+  No Claude calls: news alerts read saved sentiment only. No existing table or page changed.
+- Hand checks: NABIL 650 → 600 = -7.69% (warning; 585 = -10.00% critical); portfolio 74,100 → 69,000 =
+  -6.88%; NABIL 60,000 / 69,000 = 86.96% of the portfolio. Demo DB: risk 60/100, banks 72.39%, NABIL 41.17%.
+- Bug caught by a test: 585/650 - 1 is -9.99999...% in floating point, so an exact 2x fall was not
+  critical; changes are now rounded to 6 decimals before comparing.
+- Decision: the Task Scheduler time is converted from Nepal time to the computer's clock, and the script
+  itself re-checks Nepal time (`--scheduled`: after the close, once per session), so a wrong clock or a
+  repeated trigger cannot produce a duplicate run.
+- Tests: 216 → 244, all pass.
+- Then made it live: `--live` mode every 5 min during NEPSE hours (Nepal time decided by the script, task fires every 5 min via pythonw), Windows notifications, sidebar re-checks each minute, identical downloads not re-saved. Found: schtasks rejects /TR over 261 characters (first task creation failed) - default DB now needs no --db, long paths get a PowerShell command; a default argument bound `toast` too early (test caught it). Tests 244 → 252.
+- Holdings table, MeroShare style: `portfolio.holdings_table()` adds prev-close value, today Rs./%, total return incl. dividends, selling charges + CGT if sold today (remaining FIFO lots, netted per stock) and net if sold; Grand Total is a separate one-row grid under the table (Streamlit cannot pin a row; chosen over an HTML table to keep sorting and row selection). Hand check: totals 71,200 / day +900 = 1.3216% of 68,100 / CGT 424.53 / net 70,449.39. Screenshots showed the total row 27 px off (the table's row-select box) - added a pinned spacer column. Tests 252 -> 259.
+
+## Nov 30 - weekly portfolio report (Layer 6)
+- Asked for an autonomous weekly HTML report based on a sample (matplotlib PNGs). matplotlib is not installed, so charts are hand-built inline SVG (no new dependency, sharp in print). NEPSE index comes from the same MeroLagani history endpoint as stocks.
+- Weekly return is time-weighted and cash-flow adjusted. Hand checks: 10,000 → buy 5,000 → 15,500 → 15,190 = +2.9% (P/L Rs. 190, not 5,190); a half sale + Rs. 200 dividend = +4%.
+- Found while testing: (1) MeroLagani bars are stamped 20:45 UTC, so the existing parser dates them a day late (pre-existing, not changed - disclosed in the report); (2) the portfolio period ended 30 Nov but the index's last close was 28 Nov - now both use the same dates or the benchmark is 'not available'; (3) KPI values tiny because the SVG and card CSS shared `.val`; (4) Claude quoted raw floats and was cut off at 900 tokens - it now gets formatted facts, 2,000 tokens, and cut-off text is dropped; (5) Task Scheduler starts in System32, so the key in .streamlit/secrets.toml was invisible - the script now works from the project folder (verified by running the scheduled command from System32).
+- Creating the Windows task was blocked by the permission settings; the command is in the README and on the page.
+- Tests 259 → 279.
+
+## Nov 30 - Trading agent, Phase 1 (conditional instructions only)
+- Asked for natural-language conditional buy/sell instructions with SQLite storage, review / confirm /
+  edit / pause / cancel, ambiguity checks, English/Nepali - and explicitly no monitoring, scheduling,
+  TMS or real trading. Plan approved with two decisions: "reaches" always asks for the direction;
+  "sell all" stays dynamic (units decided at any future execution).
+- Built `nepse/trading_agent.py` (Claude reader with a JSON schema, Python normalise / validate /
+  conflict checks, audited store functions), 2 additive tables + 4 triggers in `db.py`, the Trading agent
+  page in its own nav group, Nepali for every new string. No existing table, page or test changed.
+- Python never trusts Claude: a direction is kept only if the user's own words state exactly that one;
+  numbers Claude returns must appear in the text; malformed / truncated replies save nothing.
+- Hand checks: BUY <= 400 with saved LTP 380 is already true; 600/380 - 1 = 57.9% (far) vs 560/380 - 1 =
+  47.4% (not); open sells 60 + 50 = 110 > 100 held; BUY <= 400 and SELL >= 350 can both be true, SELL >= 600 cannot.
+- Found by tests: (1) Nepali digit conversion turned instruction ids `TI-1` into `TI-१` - ids and symbols
+  are now never converted; (2) the 5-item cap ran before junk items were dropped; (3) the page tests'
+  Claude stub leaked into later test files (AppTest runs in-process) - an autouse fixture restores it.
+- Verified in the running app (agent API, isolated scratch database): blank draft → save → activate
+  "sell all", manage and history sections, audit rows with +05:45 times; no server warnings.
+- Tests 279 → 338, all pass.
+
+## Nov 30 - Trading agent, Phase 2 (condition monitoring and detection)
+- Asked for autonomous monitoring of confirmed instructions with notifications, trigger history, logs,
+  a standalone script and a simulated demo - no paper trading, TMS or real money; existing Windows tasks of
+  the original Downloads copy must not be touched.
+- Built `nepse/monitor.py` (deterministic, no Claude) reusing the price snapshots, the alerts download /
+  unchanged-download check, job lock and toast, and Phase 1's expiry; `scripts/run_conditional_orders.py`;
+  3 tables + a `triggered` status; the Monitoring and Triggers and logs sections, a simulator.
+- Freshness was designed from real data: the saved download of Mon 30 Nov 12:55 NPT says market date
+  Fri 27 Nov, so "downloaded recently" alone would have triggered on a stale price. A trigger now needs the
+  source's market date to be the latest NEPSE session, a download after confirmation, <= 20 min in session.
+- Duplicates/races: the status change and the trigger row are one compare-and-set transaction on
+  (active, confirmed version) plus UNIQUE(instruction, version). Buy and sell met together: both flagged.
+- Migration: SQLite cannot change a CHECK, so Phase 1 tables are rebuilt after a .bak copy. The user's own
+  running app picked up the new db.py and migrated data/portfolio.db while I worked (backup written, the 2
+  active instructions and a new draft kept).
+- Hand checks: distance 400/450 - 1 = -11.11%; progress (450 - 425)/(450 - 400) = 0.5; boundaries inclusive.
+- My own test expectation was wrong (Monday before 11:00 -> Sunday, a trading day, not Thursday); the code
+  was right. Three Phase 1 page assertions updated for the deliberate wording change ("not monitored" is
+  no longer true); demo trigger order made deterministic; record_trigger got flag defaults.
+- Verified in the running app (agent API, scratch database): Monitoring cards, Check conditions now, trigger
+  history and log; no server warnings. Tests 338 -> 371, all pass.
+
+## Nov 30 - Trading agent, Phase 3 (automatic paper trading + risk limits)
+- Asked for a virtual account (Rs. 1,00,000 default) that executes authorized triggers automatically, with
+  risk limits, emergency stop, audit trail, UI, demo - no real money, TMS, broker or scheduled-task changes.
+- Plan approved with three decisions: reuse FIFO (not a new WACC engine; the average cost shown is FIFO cost /
+  units), daily loss = realized after fees + est. CGT of today's sells (Nepal date) blocking buys only, and
+  immediate cash settlement (no T+2, documented).
+- Built `nepse/paper.py` + 6 append-only/guarded tables (backup of an existing file before they are added), a
+  Paper trading section, `--paper-demo`. Safety layers: off by default, per-VERSION authorization, trigger must
+  be newer than the authorization and <= 30 min old, fresh price re-checked, UNIQUE(trigger_id), one
+  BEGIN IMMEDIATE transaction per trigger + job lock, CHECK(cash >= 0).
+- Hand checks: buy 10 @ 398 -> fees 14.33 + 0.60 + 25 = 39.93, cash 95,980.07; sell 20 @ 455 after buying 50
+  @ 398 -> fees 59.12, FIFO cost 7,999.85, gain 1,041.03, CGT 5% = 52.05, cash 88,989.21; stop-loss sell 50 @
+  300 -> loss 5,080.87 > 5,000 -> next buy refused, a sell still filled.
+- A new test was flaky: the order of triggers within one run decided whether a profitable sell came before
+  the loss-limit check. Fixed by a deterministic order (sells first, then trigger id) + a test.
+- Phase 2 inconsistency found: the header said "Prices up to date" from download age < 4 days, while the
+  monitor requires the source's market date to be the latest session. The header now uses
+  `monitor.freshness()` (green / "Delayed prices" / "Stale prices" with the reason); a UI test checks both agree.
+- Phase 2 demo and test notification re-run OK. Scratch-database checks (AppTest + headless server): every
+  Trading agent section in both languages, no exceptions. Tests 371 -> 410, all pass.
+
+## Nov 30 - Trading agent, Phase 4 (manual TMS order preparation)
+- Asked for TMS integration and safe order preparation for my broker's TMS, with no automatic real-money orders.
+- Research first (web, 30 Nov 2026): no officially authorized retail TMS trading API; SEBON (Aug 2026) directed
+  NEPSE to identify and block AI/automated orders in TMS. Decision: the app never automates TMS. "Open TMS" uses
+  the default browser (option A; the observe-only Playwright window was not chosen), login is self-reported.
+- Built `nepse/tms.py` + 3 tables (backup first), a "TMS orders (manual)" section, `--tms-demo`. Previews come
+  only from current-session, non-simulated triggers; all checks run again right before review confirmation;
+  copy text via `st.code`'s copy button (no clipboard widget exists); "entered" = the user's own statement only.
+- Hand check: SELL 20 @ limit 550 = 11,000; commission 39.60 + SEBON 1.65 + DP 25 = 66.25.
+- Bug found by the UI test at 00:30 NPT: previews expired instantly because expiry used the calendar date, while
+  the latest session was still yesterday's. Expiry is now "a newer NEPSE session has opened" (test: valid at
+  23:00 and 10:59 next day, expired at 11:00).
+- Tests 410 -> 458, all pass; TMS tests repeated 3x. Scratch databases (demo + a full prepare/review flow):
+  both languages, no exceptions; demo shows no copy block; headless server health OK.
+
+## Nov 30 - Trading agent, Phase 5 (background agent, scheduling, notifications)
+- Asked for autonomous background monitoring + authorized paper execution via Task Scheduler, notifications, an
+  Automation section, recovery - no real orders, no TMS, no task changes without approval.
+- Inspected first (read-only): this PC is on Eastern time (US daylight saving); "NEPSE Portfolio Alerts" and "NEPSE
+  Weekly Review" both run the Downloads copy; the weekly one is local-time based (1 h shift in Nepal time after DST).
+- Built `nepse/agent.py` (preflight + heartbeat, run_live, PID-checked lock recovery, interrupted runs, retries,
+  notifications with pending/sent/failed/suppressed, evidence-only status, task commands) and extended `--live`,
+  `--print-schedule`, `--agent-demo`, `--now` (tests only; refused for the real database). Simulated prices now count
+  only in demo runs. Download errors are scrubbed before logging. All demo builders mark `database_kind=demo`.
+- Verified in memory (nothing registered) that `-Once -RepetitionInterval` without a duration repeats indefinitely.
+- Bugs found while building: an interrupted check blocked the next one (interval); an old failure notice was sent
+  after recovery and before a paper fill (priority + closing unsent notices on recovery); a future-dated heartbeat
+  showed "Active" on the Automation page (seen on a scratch database; now not evidence).
+- One Phase 4 test changed its setup only: a simulated trigger can no longer come from a manual check, so it now comes
+  from a demo check (new assertion added for the stronger rule). Found that an AppTest UI test file sorting before
+  test_core.py breaks one monkeypatch-based test (app.py reloads nepse modules); named the new UI test file to sort after.
+- Tests 458 -> 503, all pass; Phase 5 tests repeated 3x. Scratch databases: the agent ran as a separate process with
+  Streamlit closed (trigger + paper fill), Automation renders in both languages, headless server OK.
+
+## Dec 1 - Phase 6 (final audit, no new features)
+- Read-only audit: the installed "NEPSE Conditional Orders" task matches the generated command (Desktop pythonw, script,
+  working directory, absolute --db, 5-minute no-end trigger, IgnoreNew, 10 min limit; LastTaskResult 0, 0 missed runs;
+  heartbeat "outside hours"). Alerts / Weekly Review still run the Downloads copy; both databases hold the same 13
+  transactions (Downloads has only extra snapshots), so migration needs no data merge.
+- Fixed: pandas FutureWarning in alerts.same_as_saved (numbers before filling blanks; identical values, test added).
+- Test-order dependency, real causes: (1) the UI wrapper stubbed `ai.find_api_key` in the pytest process and nothing
+  restored it; (2) tests that let app.py reload the nepse modules left reloaded copies behind, so later monkeypatches
+  hit a different copy (reversed order: 9 failures). Fixed in tests only: the shared fixture restores the stub and a new
+  `tests/conftest.py` restores the original modules and package attributes after every test.
+- Automation status: "Last completed check" vs new "Last successful price download" (a check on saved prices after a
+  failed download is not a download).
+- Added tests/test_end_to_end.py (6 tests, whole workflow; hand checks: buy 10 @ 398 -> cash 95,980.07; sell-all 10 @ 480
+  -> fees 43.00, gain 737.07, CGT 36.85, cash 1,00,700.22; TMS preview 50 x 180 -> charges 58.75). Two of my own first
+  assertions were wrong (last download is yesterday's, not none; the TMS notice was capped into the summary) - the code
+  was right.
+- Prepared (not executed) the task migration, Weekly Review fixed at Saturday 03:15 UTC (= 09:00 NPT) via a UTC one-time
+  start repeating every 7 days (checked in memory: stored ...T03:15:00Z, P7D).
+- Tests 503 -> 509; pass in normal, reversed and shuffled file order.
+
+## Finalization (1 Dec 2026)
+- Backed up the Desktop database (SQLite backup API, verified) and exported the three task definitions to XML.
+- Moved "NEPSE Portfolio Alerts" and "NEPSE Weekly Review" to the Desktop project and database; nothing was lost (both
+  databases held the same transactions, alerts, alert settings and weekly record). As registered, the weekly trigger is
+  stored with its UTC offset (`...T22:15:00-05:00`) rather than `Z` - the same absolute instant as 03:15 UTC.
+  Alerts starts 2.5 minutes off the agent's cycle so both rarely write at once.
+- Live session: the agent's first real checks downloaded prices but the source still reported the previous market date,
+  so nothing triggered (as designed).
+- Removed Python / pytest caches. No code changes; tests not rerun.

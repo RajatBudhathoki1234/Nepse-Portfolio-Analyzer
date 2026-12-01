@@ -33,6 +33,48 @@ portfolio at once.
 - `nepse/meroshare.py` - MeroShare transaction-history CSV import (no prices; user fills them)
 - `nepse/insights.py` - rule-based dashboard sentences, add-trade preview, filters, stock detail, watchlist
 - `nepse/history.py` - portfolio value over time from saved daily closes (days without a real price are skipped)
+- `nepse/weekly.py` - weekly HTML report: cash-flow adjusted return vs NEPSE (same dates), inline SVG charts, one cached
+  Claude summary whose numbers are checked against the facts; `scripts/run_weekly_review.py` runs it (Task Scheduler)
+- `nepse/alerts.py` - portfolio alert rules (pure `evaluate()`), dedupe, locked `run_check()`; no Claude calls;
+  `scripts/run_alerts.py` runs it without Streamlit (Task Scheduler, Nepal time)
+- `nepse/trading_agent.py` - conditional trading instructions (record / review / confirm / manage; never a broker
+  or an order). Claude only reads the sentence; Python validates every field, never guesses the price direction
+  ("reaches" = ask), detects duplicates/conflicts; every status change goes through `TRANSITIONS` and writes an
+  append-only `instruction_events` row; Nepal time throughout
+- `nepse/monitor.py` - Phase 2 condition monitoring, deterministic, no Claude: `assess()` / `freshness()` (source
+  market date must be the latest NEPSE session; download after confirmation; <= 20 min old in session),
+  `run_check()` (job lock, optional download, expiry, one trigger per confirmed version via `db.record_trigger`,
+  buy+sell conflicts flagged, `monitor_runs` log), `simulate()` (in-memory copy, saves nothing), `build_demo()`;
+  `scripts/run_conditional_orders.py` runs it (never creates a scheduled task; only prints the command)
+- `nepse/paper.py` - Phase 3 paper trading, VIRTUAL money only (paper_* tables; never reads or writes
+  `transactions`; no broker, no real order). Off by default; each confirmed instruction VERSION needs its own
+  authorization; only triggers detected after it and <= 30 min old execute (called by `monitor.run_check`).
+  Re-checks fresh price + condition, virtual cash/holdings, conflicts and risk limits (max order, daily value,
+  allocation, daily realized loss after fees + est. CGT blocks buys only); emergency stop blocks all. Each trigger
+  = one atomic BEGIN IMMEDIATE transaction under a job lock, UNIQUE(trigger_id); failures roll back and are
+  recorded. Reuses `fees.trade_fees` and `portfolio.compute_positions` (FIFO cost, CGT); cash settles at once
+  (no T+2). Sells before buys within one run. `build_demo()` / `--paper-demo` = isolated demo
+- `nepse/tms.py` - Phase 4 MANUAL TMS order preparation (real money, user-entered). No officially authorized retail
+  TMS API was found and SEBON directed NEPSE (Aug 2026) to block AI/automated orders, so the app NEVER logs in to,
+  types into, clicks on, reads or submits anything in TMS, and never stores passwords/OTP/CAPTCHA/cookies/tokens.
+  Open TMS = default browser, approved HTTPS `*.nepsetms.com.np` only. Reachability (anonymous request, redirects
+  only inside approved domains) is separate from login status (self-reported, resets daily). Preview from a
+  current-session, non-simulated Phase 2 trigger (one per trigger, UNIQUE); `evaluate()` runs at prepare AND before
+  review confirmation (stop, version, conflicts, fresh price + condition, whole quantity, RECORDED holdings).
+  prepared -> reviewed -> entered ("marked by you, NOT verified"); never "submitted/executed"; no portfolio
+  transaction. Expires when a newer session opens. `gateway` column + `GATEWAYS` = seam for a future authorized
+  broker API. Demo DB (`tms_demo` setting, `--tms-demo`) previews are never actionable (also a DB CHECK)
+- `nepse/agent.py` - Phase 5 background agent behind `run_conditional_orders.py --live` (Task Scheduler every 5 min; no
+  Streamlit, no Claude, never TMS). `preflight()` is sqlite-only: refuses missing / Downloads / demo databases (marker
+  `database_kind=demo` or "demo" in the file name), writes the heartbeat, stops when paused, outside the Nepal-time window
+  or on a user closure date (closure dates only skip runs - never change freshness). `run_live()`: agent lock, PID-checked
+  `recover_lock` (never releases a live Python owner), `mark_interrupted`, bounded download retries, DB-lock retries,
+  failure streak, `collect` + `deliver` notifications (UNIQUE key; pending/sending/sent/failed/suppressed; 'sent' =
+  accepted by Windows, not "delivered"; cap per run + summary; one retry; private mode). Simulated prices only in demo
+  runs (`monitor.freshness(allow_simulated=False)`). `status()` is evidence only. `task_commands()` only PRINTS
+  PowerShell commands (absolute paths); `--agent-demo` = isolated demo. `status()` keeps "last completed check" and
+  "last successful price download" apart. `tests/conftest.py` restores the original nepse modules after every test
+  (app.py can reload them under AppTest), so the suite passes in any order
 - `nepse/i18n.py` + `nepse/i18n_ne.py` - English/Nepali UI; wrap every visible string in T("...") and add
   its Nepali entry (a test fails otherwise)
 - `scripts/make_demo_db.py` - builds the isolated demo database `data/demo.db` (sample trades + saved market data)

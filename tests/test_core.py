@@ -671,7 +671,7 @@ def _ui_strings():
     """Every literal passed to T()/ui.T() in app.py and nepse/insights.py, plus strings
     translated by value (constants, sector names, the two day-change sentences)."""
     import ast
-    from nepse import fees, tax
+    from nepse import alerts, fees, tax
     root = Path(__file__).parent.parent
     out = set()
     for f in ("app.py", "nepse/insights.py", "nepse/breakdown.py"):
@@ -686,7 +686,8 @@ def _ui_strings():
                "Hotels & Tourism", "Trading", "Investment", "Mutual Fund", "Others"]
     return out | {fees.RATES_NOTE, tax.CGT_NOTE, tax.OVERRIDE_LABEL, *(p.label for p in tax.RATE_PERIODS), *sectors,
                   "Since the previous close your holdings are up {x}.",
-                  "Since the previous close your holdings are down {x}."}
+                  "Since the previous close your holdings are down {x}.",
+                  *alerts.MESSAGES.values(), *alerts.RULE_NAMES.values(), *alerts.NOTIFY_TEXT.values()}
 
 
 def test_every_ui_string_has_a_nepali_translation_with_same_placeholders():

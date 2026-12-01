@@ -50,7 +50,9 @@ def _drop_stale_nepse_modules() -> bool:
 
 
 _drop_stale_nepse_modules()
-from nepse import advisor, ai, breakdown, design, fees, history, i18n, insights, market, meroshare, news, portfolio, rebalance, reports, risk, scenario, statements, tax  # noqa: E402
+from nepse import advisor, ai, alerts, breakdown, design, fees, history, i18n, insights, market, meroshare, news, portfolio, rebalance, reports, risk, scenario, statements, tax, weekly  # noqa: E402
+from nepse import trading_agent as ta  # noqa: E402
+from nepse import agent, monitor, paper, tms  # noqa: E402
 from nepse.db import PortfolioDB  # noqa: E402
 
 sys.modules["nepse"]._source_mtimes = _nepse_source_mtimes()
@@ -59,7 +61,6 @@ APP_DIR = Path(__file__).resolve().parent
 SAMPLE_TX = APP_DIR / "sample_data" / "sample_transactions.csv"
 NPT = "Asia/Kathmandu"
 AUTO_REFRESH_AFTER = timedelta(hours=1)
-STALE_AFTER = timedelta(days=4)  # NEPSE is closed Fri/Sat + holidays, so allow a few days
 
 SECTORS = ["Unassigned", "Commercial Banks", "Development Banks", "Finance", "Microfinance",
            "Life Insurance", "Non-Life Insurance", "Hydropower", "Manufacturing & Processing",
@@ -91,6 +92,7 @@ body {{ font-variant-numeric: tabular-nums; }}
 [class*="st-key-card_"], [class*="st-key-aipanel_"] {{ background: var(--np-surface); }}
 [class*="st-key-card_"] [class*="st-key-card_"] {{ background: var(--np-surface2); }}
 [class*="st-key-aipanel_"] {{ border-left: 3px solid var(--np-ai) !important; }}
+.st-key-hold_total {{ border-left: 3px solid var(--np-accent); border-radius: 0.5rem; }}
 [class*="st-key-card_stepcurrent_"] {{ border-color: var(--np-accent) !important; }}
 .st-key-appbar {{ border-bottom: 1px solid var(--np-border); padding-bottom: 0.45rem; padding-right: 2.25rem; }}
 [data-testid="stSidebarHeader"] img {{ height: 2.25rem; max-width: 100%; }}
@@ -557,10 +559,17 @@ def _data_info() -> dict:
     if not info:
         return {"status": "no prices downloaded yet"}
     fetched = pd.Timestamp(info["fetched_at"])
-    age = datetime.now(timezone.utc) - fetched.to_pydatetime()
+    now = datetime.now(timezone.utc)
+    age = now - fetched.to_pydatetime()
+    # Same rule as the condition monitor (monitor.freshness): "up to date" only when the SOURCE's market date
+    # is the latest NEPSE session (and, in trading hours, the download is at most 20 minutes old).
+    reason, params = monitor.freshness(info, now)
+    delayed = reason == "stale_download" and str(info["market_as_of"] or "")[:10] == \
+        monitor.expected_session_date(now).isoformat()
     return {"source": info["source"], "market_date_reported_by_source": info["market_as_of"],
-            "downloaded_at": to_npt(info["fetched_at"]),
-            "is_stale": age > STALE_AFTER, "age_hours": round(age.total_seconds() / 3600, 1)}
+            "downloaded_at": to_npt(info["fetched_at"]), "fresh_reason": reason, "fresh_params": params,
+            "freshness": "fresh" if reason is None else "delayed" if delayed else "stale",
+            "is_stale": reason is not None, "age_hours": round(age.total_seconds() / 3600, 1)}
 
 
 def market_date_text(d: dict) -> str:
@@ -633,7 +642,11 @@ def page_header(title: str, icon: str, subtitle: str, show_prices: bool = True, 
                 if "source" not in d:
                     st.badge(T("No prices yet"), icon=":material/cloud_off:", color="orange")
                 elif d["is_stale"]:
-                    st.badge(T("Stale prices"), icon=":material/schedule:", color="orange")
+                    why = ta.render(monitor.REASONS[d["fresh_reason"]], {"symbol": "—", **d["fresh_params"]}, ui)
+                    if d["freshness"] == "delayed":
+                        st.badge(T("Delayed prices"), icon=":material/hourglass_top:", color="yellow", help=why)
+                    else:
+                        st.badge(T("Stale prices"), icon=":material/schedule:", color="orange", help=why)
                 else:
                     st.badge(T("Prices up to date"), icon=":material/check_circle:", color="green")
                 st.button(T("Refresh prices"), icon=":material/refresh:", key="hdr_refresh", type="secondary",
@@ -1534,18 +1547,75 @@ def _import_csv(df: pd.DataFrame):
 
 # ============================================================ holdings
 # Most important first (what it is worth, how it is doing, how big it is), so phones see them without scrolling.
-HOLD_COLUMNS = {
-    "symbol": st.column_config.Column(T("Symbol"), pinned=True),
-    "market_value": T("Value"), "unrealized_pl": T("Unrealized P/L"), "unrealized_pct": T("Unrealized %"),
-    "weight_pct": st.column_config.ProgressColumn(T("Weight"), format="%.1f%%", min_value=0, max_value=100,
-                                                  help=gloss_help("Weight")),
-    "units": T("Units"), "avg_cost": T("Avg cost"),
-    "ltp": st.column_config.Column(T("LTP"), help=gloss_help("LTP")),
-    "cost_basis": T("Cost"),
-    "dividends": st.column_config.Column(T("Dividends"), help=T("Cash credited after tax")),
-    "sector": T("Sector"),
-    "first_buy": date_col(T("First buy")),
-}
+def _hold_columns() -> dict:
+    """Holdings table columns (MeroShare order). Every column has a fixed pixel width so the separate
+    Grand Total grid underneath lines up with it."""
+    C = st.column_config.Column
+    sell_help = T("If the whole holding were sold today at the LTP: broker commission + SEBON fee + DP charge.") + " " + T(fees.RATES_NOTE)
+    cgt_help = T("If the whole holding were sold today at the LTP: each remaining FIFO lot with its own holding period, gains and losses netted within the stock, today's rate (or your Settings rate). Estimate only.")
+    cols = {
+        "symbol": C(T("Symbol"), pinned=True, width=96),
+        "units": C(T("Units"), width=78),
+        "avg_cost": C(T("Avg cost"), width=110),
+        "cost_basis": C(T("Total cost"), width=128, help=T("What the shares you hold now cost, including fees (FIFO).")),
+        "prev_close": C(T("Prev. close"), width=110),
+        "prev_value": C(T("Value at prev. close"), width=140),
+        "ltp": C(T("LTP"), width=104, help=gloss_help("LTP")),
+        "market_value": C(T("Value"), width=128),
+        "day_change": C(T("Today"), width=128, help=T("Value now minus value at the previous close.")),
+        "day_pct": C(T("Today %"), width=100),
+        "unrealized_pl": C(T("Unrealized P/L"), width=136, help=gloss_help("Unrealized P/L")),
+        "unrealized_pct": C(T("Unrealized %"), width=110),
+        "dividends": C(T("Dividends"), width=112, help=T("Cash credited after tax")),
+        "total_return": C(T("Total return"), width=132, help=T("Unrealized P/L plus dividends received on this stock.")),
+        "total_return_pct": C(T("Total return %"), width=116, help=T("Total return ÷ total cost.")),
+        "weight_pct": st.column_config.ProgressColumn(T("Weight"), format="%.1f%%", min_value=0, max_value=100,
+                                                      help=gloss_help("Weight"), width=118),
+        "sell_charges": C(T("Est. selling charges"), width=140, help=sell_help),
+        "est_cgt": C(T("Est. CGT"), width=110, help=cgt_help),
+        "net_liquidation": C(T("Est. net if sold"), width=140, help=T("Value minus estimated selling charges and CGT.")),
+        "sector": C(T("Sector"), width=150),
+        "first_buy": date_col(T("First buy")),
+    }
+    return cols
+
+
+HOLD_COLUMNS = _hold_columns()
+HOLD_SELECT_COL_PX = 27   # width of st.dataframe's row-selection checkbox column
+HOLD_MONEY = {"avg_cost": 2, "cost_basis": 0, "prev_close": 2, "prev_value": 0, "ltp": 2, "market_value": 0,
+              "dividends": 0, "sell_charges": 2, "est_cgt": 2, "net_liquidation": 0}
+HOLD_SIGNED = {"day_change": 0, "unrealized_pl": 0, "total_return": 0}
+HOLD_PCTS = ["day_pct", "unrealized_pct", "total_return_pct"]
+
+
+def _holdings_total_grid(total: dict) -> None:
+    """The Grand Total as its own one-row grid under the holdings table: never sorted in among the stocks,
+    always at the bottom. Blank where a total means nothing (units, prices, sector)."""
+    row = {"_sel": "", **{c: "" for c in HOLD_COLUMNS}}   # _sel: same width as the table's row-select box
+    row["symbol"] = T("Total")
+    for c, d in HOLD_MONEY.items():
+        if c in total and total[c] is not None:
+            row[c] = npr(total[c], d)
+    for c, d in HOLD_SIGNED.items():
+        if total.get(c) is not None:
+            row[c] = design.with_arrow(npr(total[c], d, sign=True), total[c])
+    for c in HOLD_PCTS:
+        if total.get(c) is not None:
+            row[c] = design.with_arrow(pct(total[c]), total[c])
+    if total.get("weight_pct") is not None:
+        row["weight_pct"] = pct(total["weight_pct"], sign=False)
+    df = pd.DataFrame([row])
+    sty = df.style.set_properties(**{"background-color": TK["surface2"], "font-weight": "700"})
+    sty = sty.apply(lambda col: [pl_style(total.get(col.name))], subset=list(HOLD_SIGNED) + HOLD_PCTS)
+    cfg = {c: st.column_config.TextColumn(v["label"] if isinstance(v, dict) else v,
+                                          width=v.get("width") if isinstance(v, dict) else None,
+                                          pinned=c == "symbol",
+                                          alignment="left" if c in ("symbol", "sector", "first_buy") else "right")
+           for c, v in HOLD_COLUMNS.items()}
+    cfg["_sel"] = st.column_config.TextColumn(" ", width=HOLD_SELECT_COL_PX, pinned=True)
+    with st.container(key="hold_total"):
+        st.dataframe(sty, hide_index=True, column_config=cfg, key="hold_total_grid",
+                     alt=T("Grand total of current holdings"))
 
 
 def _stock_detail(sym: str) -> None:
@@ -1622,17 +1692,27 @@ def page_holdings():
             st.caption(T("You don't hold any shares right now."))
         else:
             st.caption(":material/touch_app: " + T("Largest holding first. Select a row to see its lots, dividends and history; click a column header to sort."))
-            show = valued[list(HOLD_COLUMNS)].sort_values("market_value", ascending=False,
-                                                          na_position="last").reset_index(drop=True)
+            rows, total = portfolio.holdings_table(valued, res.lots, date.today(), cgt_rates())
+            rows["first_buy"] = valued.set_index("symbol").loc[rows["symbol"], "first_buy"].to_numpy()
+            show = rows[list(HOLD_COLUMNS)].sort_values("market_value", ascending=False,
+                                                        na_position="last").reset_index(drop=True)
             event = table(
-                styled_table(show, money={"avg_cost": 2, "cost_basis": 0, "ltp": 2, "market_value": 0,
-                                          "dividends": 0},
-                             signed={"unrealized_pl": 0}, pcts=["unrealized_pct"], units=["units"],
-                             colored=["unrealized_pl", "unrealized_pct"], dates=["first_buy"],
+                styled_table(show, money=HOLD_MONEY, signed=HOLD_SIGNED, pcts=HOLD_PCTS, units=["units"],
+                             colored=list(HOLD_SIGNED) + HOLD_PCTS, dates=["first_buy"],
                              labels={"sector": SECTOR_NAMES}),
                 hide_index=True, alt=T("Current holdings with cost, value, profit and dividends"),
                 key="hold_table", on_select="rerun", selection_mode="single-row", column_config=HOLD_COLUMNS)
-            st.caption(T("Cost uses First-In-First-Out. Buy cost includes fees; bonus shares cost Rs. 0. Dividends are cash credited after tax and do not change units or cost."))
+            _holdings_total_grid(total)
+            notes = [T("Grand total: percentages are worked out from the totals (for example total day change ÷ total value at the previous close), never by adding up the rows' percentages.")]
+            if total.get("unpriced"):
+                notes.append(T("No downloaded price for {syms}: their price-based columns show \"—\" and are left out of those totals (Total cost includes them).").format(
+                    syms=", ".join(total["unpriced"])))
+            if total.get("no_prev_close"):
+                notes.append(T("No previous close for {syms}: left out of Today and Value at prev. close.").format(
+                    syms=", ".join(total["no_prev_close"])))
+            st.caption(" ".join(notes))
+            st.caption(T("Cost uses First-In-First-Out. Buy cost includes fees; bonus shares cost Rs. 0. Dividends are cash credited after tax and do not change units or cost.")
+                       + " " + T("Est. selling charges, Est. CGT and Est. net if sold assume each stock is sold today at its LTP - estimates, not a sale."))
             picked = [i for i in (event.selection.rows if event else []) if i < len(show)]
             if picked:
                 _stock_detail(show.iloc[picked[0]]["symbol"])
@@ -2797,6 +2877,420 @@ def page_reports():
         st.page_link(PAGE_REB, label=T("Open Risk & rebalancing"), icon=":material/arrow_forward:")
 
 
+# ============================================================ portfolio alerts
+ALERT_SEV = {"critical": (T("Critical"), "red", ":material/error:"),
+             "warning": (T("Warning"), "orange", ":material/warning:"),
+             "info": (T("Information"), "blue", ":material/info:")}
+ALERT_STATUS = {"unread": T("Unread"), "read": T("Read"), "acknowledged": T("Acknowledged")}
+ALERT_TRIGGER = {"manual": T("Check alerts now"), "scheduled": T("Task Scheduler"), "script": T("Script")}
+ALERT_RUN_STATUS = {"ok": T("Succeeded"), "failed": T("Failed"), "skipped": T("Skipped"), "running": T("Running")}
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _task_status() -> dict:
+    """Is the Windows Task Scheduler entry really there (and enabled)? Asked at most once a minute."""
+    return alerts.task_status()
+
+
+def _alerts_check_now() -> None:
+    """Button callback: one check on the saved prices (Refresh prices in the header downloads new ones)."""
+    st.session_state["alert_result"] = alerts.run_check(db, "manual", refresh=False)
+
+
+def _alert_set(ids, status: str) -> None:
+    db.set_alert_status(ids, status)
+
+
+def _alerts_save_config() -> None:
+    s, cfg = st.session_state, alerts.load_config(db.get_setting)
+    for rule, d in cfg.items():
+        d["enabled"] = bool(s.get(f"al_{rule}_on", d["enabled"]))
+        for k in ("threshold", "days"):
+            if k in d and s.get(f"al_{rule}_{k}") is not None:
+                d[k] = s[f"al_{rule}_{k}"]
+        if "min_confidence" in d and s.get(f"al_{rule}_conf"):
+            d["min_confidence"] = s[f"al_{rule}_conf"]
+    alerts.save_config(db.set_setting, cfg)
+    flash(T("Alert settings saved. They apply from the next check."))
+
+
+def _alerts_add_target() -> None:
+    s = st.session_state
+    try:
+        db.set_target(s.get("al_t_sym") or "", s.get("al_t_above"), s.get("al_t_below"), s.get("al_t_note") or "")
+    except ValueError as e:
+        s["al_t_problem"] = str(e)
+        return
+    flash(T("Target prices saved for {sym}.").format(sym=(s.get("al_t_sym") or "").upper()))
+    for k in ("al_t_sym", "al_t_above", "al_t_below", "al_t_note"):
+        s.pop(k, None)
+
+
+def _alerts_save_interval() -> None:
+    v = st.session_state.get("al_interval")
+    if v in alerts.INTERVALS:
+        db.set_setting(alerts.INTERVAL_KEY, str(v))
+
+
+def _alert_card(r) -> None:
+    label, color, icon = ALERT_SEV[r.severity]
+    with card(key=f"alert_{r.id}", gap="xsmall"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.badge(label, icon=icon, color=color)
+            if r.status == "unread":
+                st.badge(T("Unread"), color="violet")
+            st.caption(T(alerts.RULE_NAMES[r.rule]) + " · " + to_npt(r.created_at), width="content")
+        st.markdown(md_escape(alerts.render(r, ui)))
+        with st.container(horizontal=True, gap="small"):
+            if r.status == "unread":
+                st.button(T("Mark as read"), icon=":material/drafts:", key=f"al_read_{r.id}", type="tertiary",
+                          on_click=_alert_set, args=([r.id], "read"))
+            st.button(T("Acknowledge"), icon=":material/done_all:", key=f"al_ack_{r.id}", type="tertiary",
+                      on_click=_alert_set, args=([r.id], "acknowledged"),
+                      help=T("Moves the alert to history. The same event will not alert again."))
+
+
+def _alerts_status_card() -> None:
+    ok = db.last_alert_run("ok")
+    last = db.last_alert_run()
+    with card(key="al_status", height="stretch"):
+        card_head(T("Monitoring"), ":material/monitor_heart:")
+        st.button(T("Check alerts now"), icon=":material/notifications_active:", type="primary",
+                  key="al_check", on_click=_alerts_check_now,
+                  help=T("Checks your saved prices against every enabled rule. No AI call, no download, no trade."))
+        r = st.session_state.pop("alert_result", None)
+        if r:
+            if r["status"] == "ok":
+                st.success(T("Check finished: {n} new alert(s), {m} cleared.").format(
+                    n=ui.num(r["new"], "d"), m=ui.num(r["resolved"], "d")), icon=ICONS["done"])
+            elif r["status"] == "skipped":
+                st.info(T("Another alert check is already running; this one was skipped."), icon=ICONS["info"])
+            else:
+                st.error(T("The check failed. Your portfolio data was not changed."), icon=ICONS["error"])
+                st.code(r["message"][:600], language=None, wrap_lines=True)
+        _stat(T("Last successful check"), to_npt(ok["finished_at"]) if ok else "—")
+        if last and last["status"] in ("failed", "skipped"):
+            st.caption(":material/history: " + T("Latest run: {s} at {t}").format(
+                s=ALERT_RUN_STATUS.get(last["status"], last["status"]), t=to_npt(last["started_at"])))
+        st.caption(T("Uses the saved prices. Press Refresh prices at the top first for the latest session."))
+
+
+def _alerts_automation_card() -> None:
+    every = alerts.live_interval(db.get_setting)
+    task = _task_status()
+    sched = db.last_alert_run(trigger="scheduled")
+    with card(key="al_auto", height="stretch"):
+        card_head(T("Automation"), ":material/schedule:")
+        _stat(T("Configured schedule"), T("Every {n} min, Sun-Thu 11:00-15:45 Nepal time").format(n=ui.num(every, "d")),
+              help=T("Saved in this app. It does nothing until you create the Windows task below."))
+        if alerts.in_live_window():
+            st.badge(T("Live now: market hours in Nepal"), color="green", icon=":material/sensors:")
+        state_text = {"active": (T("Active in Windows Task Scheduler"), "green"),
+                      "disabled": (T("Task exists but is disabled"), "orange"),
+                      "missing": (T("Not set up in Task Scheduler"), "gray"),
+                      "unknown": (T("Task Scheduler status unknown"), "gray")}[task["state"]]
+        st.badge(state_text[0], color=state_text[1], icon=":material/event_repeat:")
+        if task.get("next_run"):
+            st.caption(T("Next run (computer time): {t}").format(t=task["next_run"]))
+        st.caption(T("Last scheduled run: {t}").format(
+            t=(to_npt(sched["started_at"]) + " · " + ALERT_RUN_STATUS.get(sched["status"], sched["status"])) if sched else "—"))
+        st.toggle(T("Windows notification for each new alert"), value=db.get_setting(alerts.NOTIFY_KEY, "1") == "1",
+                  key="al_notify", on_change=_pref, args=("al_notify", alerts.NOTIFY_KEY))
+        with st.popover(T("Set up automatic checks"), icon=":material/terminal:", type="tertiary"):
+            seg(T("Check every (minutes)"), list(alerts.INTERVALS), format_func=lambda n: ui.num(n, "d"), required=True,
+                default=every, key="al_interval", on_change=_alerts_save_interval)
+            st.caption(T("Run this once in PowerShell or Command Prompt. The task wakes every 5 minutes; the script itself keeps to Nepal trading hours and your interval, so the computer's time zone does not matter."))
+            st.code(alerts.live_task_command(alerts.pythonw_for(sys.executable), str(APP_DIR / "scripts" / "run_alerts.py"),
+                                             str(Path(db.path).resolve())), language=None, wrap_lines=True)
+            st.caption(T("Each live check downloads prices, so new alerts appear within minutes of a move. Remove the task with: schtasks /Delete /TN \"NEPSE Portfolio Alerts\" /F"))
+
+
+def _alerts_settings() -> None:
+    cfg = alerts.load_config(db.get_setting)
+    with card(key="al_rules"):
+        card_head(T("Alert rules"), ":material/tune:")
+        st.caption(T("Fixed rules checked in Python. Thresholds are yours to set; nothing is decided by AI."))
+        with st.form("al_rules_form", border=False):
+            units = {"risk_score": T("points"), "negative_news": T("days"), "stale_data": T("days")}
+            with st.grid(2, min_column_width=280, gap="small"):
+                for rule, d in cfg.items():
+                    with card(key=f"rule_{rule}", gap="xsmall"):
+                        st.toggle(T(alerts.RULE_NAMES[rule]), value=d["enabled"], key=f"al_{rule}_on")
+                        k = "threshold" if "threshold" in d else "days" if "days" in d else None
+                        if k:
+                            lo, hi = alerts.RULES[rule]["limits"]
+                            st.number_input(T("Threshold ({unit})").format(unit=units.get(rule, "%")),
+                                            min_value=float(lo) if k == "threshold" else int(lo),
+                                            max_value=float(hi) if k == "threshold" else int(hi),
+                                            value=d[k], step=0.5 if k == "threshold" else 1, key=f"al_{rule}_{k}")
+                        if rule == "negative_news":
+                            conf = {"medium": T("Medium"), "high": T("High")}
+                            seg(T("Minimum confidence"), list(conf), format_func=conf.get, required=True,
+                                default=d["min_confidence"] if d["min_confidence"] in conf else "high", key="al_negative_news_conf")
+                            st.caption(T("Uses saved News sentiment results only. No new AI call is made."))
+                        if rule == "target_price":
+                            st.caption(T("Set the prices below."))
+            st.form_submit_button(T("Save alert settings"), icon=":material/save:", type="primary",
+                                  on_click=_alerts_save_config)
+
+    with card(key="al_targets"):
+        card_head(T("Target prices"), ":material/my_location:")
+        st.caption(T("You get an alert when the latest downloaded price reaches a level you set. It is a reminder, not advice."))
+        with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+            st.selectbox(T("Symbol"), SYMBOL_OPTIONS, index=None, key="al_t_sym", accept_new_options=True,
+                         placeholder=T("Search, e.g. NABIL"), width=200)
+            st.number_input(T("Upper target (Rs.)"), min_value=0.0, value=None, step=1.0, key="al_t_above", width=170)
+            st.number_input(T("Lower target (Rs.)"), min_value=0.0, value=None, step=1.0, key="al_t_below", width=170)
+            st.text_input(T("Note"), key="al_t_note")
+            st.button(T("Save target"), icon=":material/add:", on_click=_alerts_add_target, key="al_t_save")
+        if st.session_state.get("al_t_problem"):
+            st.caption(":material/error: " + st.session_state.pop("al_t_problem"))
+        tg = db.targets()
+        if tg.empty:
+            st.caption(T("No target prices yet."))
+            return
+        tg["ltp"] = tg["symbol"].map(LTP)
+        table(styled_table(tg[["symbol", "ltp", "above", "below", "note"]],
+                           money={"ltp": 2, "above": 2, "below": 2}), hide_index=True,
+              alt=T("Your target prices"), key="al_t_table",
+              column_config={"symbol": T("Symbol"), "ltp": T("LTP"), "above": T("Upper target (Rs.)"),
+                             "below": T("Lower target (Rs.)"), "note": T("Note")})
+        with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+            rm = st.selectbox(T("Remove target for"), list(tg["symbol"]), index=None, key="al_t_rm", width=200)
+            if st.button(T("Remove"), icon=":material/close:", disabled=not rm, key="al_t_rm_go"):
+                db.remove_target(rm)
+                st.rerun()
+
+
+def _alerts_history(all_alerts: pd.DataFrame) -> None:
+    with card(key="al_hist"):
+        card_head(T("Alert history"), ":material/history:")
+        if all_alerts.empty:
+            st.caption(T("No alerts yet."))
+            return
+        a = all_alerts.copy()
+        a["day"] = pd.to_datetime(a["created_at"], utc=True).dt.tz_convert(NPT).dt.date
+        with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+            syms = st.multiselect(T("Stock"), sorted(a["symbol"].dropna().unique()), key="al_f_sym", width=220)
+            sev = st.pills(T("Severity"), list(ALERT_SEV), format_func=lambda k: ALERT_SEV[k][0],
+                           selection_mode="multi", key="al_f_sev")
+            stat = st.pills(T("Status"), list(ALERT_STATUS), format_func=ALERT_STATUS.get,
+                            selection_mode="multi", key="al_f_stat")
+            rng = st.date_input(T("Dates"), value=(a["day"].min(), a["day"].max()), key="al_f_dates", width=240)
+        if syms:
+            a = a[a["symbol"].isin(syms)]
+        if sev:
+            a = a[a["severity"].isin(sev)]
+        if stat:
+            a = a[a["status"].isin(stat)]
+        if isinstance(rng, (tuple, list)) and len(rng) == 2:
+            a = a[(a["day"] >= rng[0]) & (a["day"] <= rng[1])]
+        view = pd.DataFrame({
+            "id": a["id"], "when": [to_npt(x) for x in a["created_at"]],
+            "severity": [ALERT_SEV[x][0] for x in a["severity"]],
+            "symbol": a["symbol"].fillna("—"), "message": [alerts.render(r, ui) for r in a.itertuples()],
+            "status": [ALERT_STATUS[x] for x in a["status"]],
+            "resolved": [to_npt(x) if isinstance(x, str) else "—" for x in a["resolved_at"]]})
+        ev = st.dataframe(view.drop(columns="id"), hide_index=True, key="al_hist_table", on_select="rerun",
+                          selection_mode="multi-row", alt=T("Alert history"),
+                          column_config={"when": T("When"), "severity": T("Severity"), "symbol": T("Stock"),
+                                         "message": st.column_config.TextColumn(T("Alert"), width="large"),
+                                         "status": T("Status"), "resolved": T("Condition cleared")})
+        ids = [int(view.iloc[i]["id"]) for i in (ev.selection.rows if ev else []) if i < len(view)]
+        with st.container(horizontal=True, gap="small"):
+            for status, label, icon in (("read", T("Mark as read"), ":material/drafts:"),
+                                        ("unread", T("Mark as unread"), ":material/mark_email_unread:"),
+                                        ("acknowledged", T("Acknowledge"), ":material/done_all:")):
+                st.button(label, icon=icon, disabled=not ids, key=f"al_h_{status}", on_click=_alert_set,
+                          args=(ids, status))
+        if not ids:
+            st.caption(":material/touch_app: " + T("Select rows to change their status."))
+        runs = db.alert_runs(10)
+        if not runs.empty:
+            with st.expander(T("Recent checks"), icon=":material/fact_check:"):
+                st.dataframe(pd.DataFrame({
+                    "when": [to_npt(x) for x in runs["started_at"]],
+                    "how": [ALERT_TRIGGER.get(x, x) for x in runs["trigger"]],
+                    "status": [ALERT_RUN_STATUS.get(x, x) for x in runs["status"]],
+                    "new": runs["new_alerts"], "message": runs["message"]}), hide_index=True,
+                    alt=T("Recent alert checks"),
+                    column_config={"when": T("When"), "how": T("Started by"), "status": T("Status"),
+                                   "new": T("New alerts"), "message": T("Details")})
+
+
+def page_alerts():
+    page_header(T("Portfolio alerts"), ":material/notifications:",
+                T("Fixed rules watch your holdings after each session. Alerts never place a trade and never tell you to buy or sell."))
+    all_alerts = db.alerts()
+    open_ = all_alerts[(all_alerts["status"] != "acknowledged") & all_alerts["resolved_at"].isna()]
+    with kpi_row("alerts"):
+        kpi(T("Unread"), ui.num(int((all_alerts["status"] == "unread").sum()), "d"))
+        for sev in SEVERITIES_SHOWN:
+            kpi(ALERT_SEV[sev][0], ui.num(int((open_["severity"] == sev).sum()), "d"),
+                help=T("Active alerts: not acknowledged and the condition has not cleared."))
+    left, right = st.columns([60, 40], gap="small")
+    with left:
+        _alerts_status_card()
+    with right:
+        _alerts_automation_card()
+    view = seg(T("Section"), ["active", "history", "settings"], required=True, default="active", key="al_view",
+               label_visibility="collapsed",
+               format_func={"active": T("Active alerts"), "history": T("History"), "settings": T("Thresholds and targets")}.get)
+    if view == "settings":
+        _alerts_settings()
+    elif view == "history":
+        _alerts_history(all_alerts)
+    else:
+        if open_.empty:
+            empty_state(T("No active alerts"),
+                        T("Nothing needs your attention under your current rules. Press Check alerts now after refreshing prices."),
+                        ":material/notifications_off:", key="al_empty")
+            return
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            st.button(T("Mark all as read"), icon=":material/drafts:", type="tertiary", key="al_all_read",
+                      on_click=_alert_set, args=(list(open_.loc[open_["status"] == "unread", "id"]), "read"),
+                      disabled=not (open_["status"] == "unread").any())
+        for sev in SEVERITIES_SHOWN:
+            rows = open_[open_["severity"] == sev]
+            if rows.empty:
+                continue
+            st.subheader(ALERT_SEV[sev][0] + f" · {ui.num(len(rows), 'd')}", anchor=False)
+            with st.grid(2, min_column_width=320, gap="small"):
+                for r in rows.head(40).itertuples():
+                    _alert_card(r)
+        st.caption(T("Educational analysis, not investment advice."))
+
+
+SEVERITIES_SHOWN = alerts.SEVERITIES
+
+
+# ============================================================ weekly portfolio review
+REPORT_STATUS = {"ok": (T("Succeeded"), "green"), "partial": (T("Partial"), "orange"), "failed": (T("Failed"), "red"),
+                 "skipped": (T("Skipped"), "gray"), "running": (T("Running"), "blue")}
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _weekly_task_status() -> dict:
+    return alerts.task_status(weekly.TASK_NAME)
+
+
+def _weekly_save_schedule() -> None:
+    s = st.session_state
+    if s.get("wk_day") in weekly.DAYS:
+        db.set_setting(weekly.DAY_KEY, s["wk_day"])
+    if s.get("wk_time") is not None:
+        db.set_setting(weekly.TIME_KEY, s["wk_time"].strftime("%H:%M"))
+
+
+def _weekly_generate(force: bool) -> None:
+    with st.spinner(T("Downloading prices and daily history, calculating and writing the report (about 30 seconds)...")):
+        r = weekly.run_weekly(db, "manual", refresh=True, use_ai=bool(API_KEY), api_key=API_KEY, model=model, force=force)
+    st.session_state["wk_result"] = r
+
+
+def page_weekly():
+    page_header(T("Weekly review"), ":material/event_note:",
+                T("A complete weekly report: performance against the NEPSE index, allocation, risk, alerts, news and an explanation. Saved as one HTML file you can print or keep."))
+    reports = db.weekly_reports()
+    runs = db.report_runs(15)
+    left, right = st.columns([55, 45], gap="small")
+    with left, card(key="wk_run", height="stretch"):
+        card_head(T("Generate"), ":material/play_circle:")
+        with st.container(horizontal=True, gap="small"):
+            go = st.button(T("Generate report now"), icon=":material/description:", type="primary", key="wk_go",
+                           help=T("Downloads the latest prices, daily history and NEPSE index, then builds the report. At most one Claude call."))
+            rebuild = st.button(T("Rebuild this week's report"), icon=":material/refresh:", key="wk_force",
+                                disabled=reports.empty)
+        if go or rebuild:
+            _weekly_generate(force=bool(rebuild))
+        r = st.session_state.pop("wk_result", None)
+        if r:
+            label, color = REPORT_STATUS.get(r["status"], (r["status"], "gray"))
+            (st.error if r["status"] == "failed" else st.warning if r["status"] in ("partial", "skipped") else st.success)(
+                label + ": " + r["message"][:500], icon=ICONS["error"] if r["status"] == "failed" else ICONS["info"])
+            reports = db.weekly_reports()
+            runs = db.report_runs(15)
+        if not API_KEY:
+            st.caption(":material/key_off: " + T("No API key: the report uses the rule-based summary only."))
+        last = runs.iloc[0] if not runs.empty else None
+        if last is not None:
+            label, color = REPORT_STATUS.get(last["status"], (last["status"], "gray"))
+            st.badge(T("Last run: {s}").format(s=label), color=color)
+            st.caption(to_npt(last["started_at"]) + " · " + str(last["message"] or "")[:240])
+    with right, card(key="wk_auto", height="stretch"):
+        card_head(T("Automation"), ":material/schedule:")
+        day = db.get_setting(weekly.DAY_KEY, weekly.DEFAULT_DAY)
+        hhmm = db.get_setting(weekly.TIME_KEY, weekly.DEFAULT_TIME_NPT)
+        day_names = {"SUN": T("Sunday"), "MON": T("Monday"), "TUE": T("Tuesday"), "WED": T("Wednesday"),
+                     "THU": T("Thursday"), "FRI": T("Friday"), "SAT": T("Saturday")}
+        _stat(T("Configured schedule"), T("Every {d} at {t} Nepal time").format(d=day_names[day], t=ui.digits(hhmm)),
+              help=T("Saved in this app. It does nothing until you create the Windows task below."))
+        task = _weekly_task_status()
+        state_text = {"active": (T("Active in Windows Task Scheduler"), "green"),
+                      "disabled": (T("Task exists but is disabled"), "orange"),
+                      "missing": (T("Not set up in Task Scheduler"), "gray"),
+                      "unknown": (T("Task Scheduler status unknown"), "gray")}[task["state"]]
+        st.badge(state_text[0], color=state_text[1], icon=":material/event_repeat:")
+        st.caption(T("Next run (computer time): {t}").format(t=task.get("next_run") or "—"))
+        with st.popover(T("Set up automatic reports"), icon=":material/terminal:", type="tertiary"):
+            st.selectbox(T("Day (Nepal time)"), list(day_names), index=list(day_names).index(day), format_func=day_names.get,
+                         key="wk_day", on_change=_weekly_save_schedule)
+            st.time_input(T("Time (Nepal time)"), value=datetime.strptime(hhmm, "%H:%M").time(), key="wk_time",
+                          on_change=_weekly_save_schedule, step=timedelta(minutes=15))
+            st.caption(T("Create or update the task (run once in PowerShell or Command Prompt). The time is converted to this computer's clock:"))
+            st.code(weekly.schedule_command(alerts.pythonw_for(sys.executable), str(APP_DIR / "scripts" / "run_weekly_review.py"),
+                                            str(Path(db.path).resolve()), day, hhmm), language=None, wrap_lines=True)
+            st.caption(T("Check, pause, resume or remove it:"))
+            st.code(f'schtasks /Query /TN "{weekly.TASK_NAME}"\nschtasks /Change /TN "{weekly.TASK_NAME}" /DISABLE\n'
+                    f'schtasks /Change /TN "{weekly.TASK_NAME}" /ENABLE\nschtasks /Delete /TN "{weekly.TASK_NAME}" /F',
+                    language=None)
+
+    with card(key="wk_preview"):
+        card_head(T("Report"), ":material/article:")
+        if reports.empty:
+            empty_state(T("No weekly report yet"), T("Press Generate report now. It needs your trades and at least one week of daily prices, which it downloads for you."),
+                        ":material/event_note:", key="wk_empty")
+        else:
+            weeks = list(reports["week_end"])
+            pick = st.selectbox(T("Week ending"), weeks, format_func=ui.date, key="wk_pick", width=220)
+            row = reports.set_index("week_end").loc[pick]
+            path = Path(row["path"])
+            if not path.exists():
+                st.warning(T("The saved file for this week was moved or deleted. Press Rebuild this week's report."), icon=ICONS["warning"])
+            else:
+                data = path.read_bytes()
+                with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+                    st.download_button(T("Download HTML report"), data, file_name=path.name, mime="text/html",
+                                       icon=":material/download:", type="primary", key="wk_dl")
+                    st.caption(T("To print or save as PDF: open the downloaded file and press its Print / Save as PDF button (or Ctrl+P)."))
+                # data: URL = an isolated origin, so the report (escaped, no outside assets) cannot reach the app
+                import base64
+                st.iframe("data:text/html;base64," + base64.b64encode(data).decode(), height=900,
+                          alt=T("Weekly portfolio report preview"))
+            hist = pd.DataFrame({
+                "week_end": reports["week_end"], "status": [REPORT_STATUS.get(s, (s, ""))[0] for s in reports["status"]],
+                "generated": [to_npt(x) for x in reports["generated_at"]],
+                "week": [json.loads(m).get("week_return_pct") for m in reports["metrics"]],
+                "nepse": [json.loads(m).get("nepse_week_return_pct") for m in reports["metrics"]],
+                "ai": reports["ai_used"].astype(bool)})
+            with st.expander(T("Historical weekly reports"), icon=":material/history:"):
+                table(styled_table(hist, pcts=["week", "nepse"], colored=["week", "nepse"], dates=["week_end"]),
+                      hide_index=True, alt=T("Historical weekly reports"),
+                      column_config={"week_end": date_col(T("Week ending")), "status": T("Status"), "generated": T("Generated"),
+                                     "week": T("Portfolio week %"), "nepse": T("NEPSE week %"),
+                                     "ai": st.column_config.CheckboxColumn(T("AI summary"))})
+    if not runs.empty:
+        with st.expander(T("Execution log"), icon=":material/fact_check:"):
+            st.dataframe(pd.DataFrame({"when": [to_npt(x) for x in runs["started_at"]],
+                                       "how": [ALERT_TRIGGER.get(x, x) for x in runs["trigger"]],
+                                       "status": [REPORT_STATUS.get(x, (x, ""))[0] for x in runs["status"]],
+                                       "week": runs["week_end"].fillna("—"), "message": runs["message"]}),
+                         hide_index=True, alt=T("Weekly report runs"),
+                         column_config={"when": T("When"), "how": T("Started by"), "status": T("Status"),
+                                        "week": T("Week ending"), "message": T("Details")})
+    st.caption(T("Educational analysis, not investment advice."))
+
+
 # ============================================================ settings
 def _pref(widget_key: str, setting: str, state_key: str | None = None) -> None:
     """Save a Settings widget to the database (and mirror it into a non-widget session key)."""
@@ -2902,8 +3396,1128 @@ def page_settings():
         st.caption(T("Educational analysis, not investment advice."))
 
 
+# ============================================================ trading agent (instructions + condition monitoring)
+# Claude only reads the user's sentence; nepse/trading_agent.py checks every field and owns every status
+# change (each one audited); nepse/monitor.py checks active instructions against saved prices (no Claude).
+# Nothing here contacts a broker or places an order.
+TA_STATUS = {"draft": ("gray", ":material/edit_note:"), "active": ("green", ":material/play_circle:"),
+             "paused": ("orange", ":material/pause_circle:"), "cancelled": ("red", ":material/cancel:"),
+             "expired": ("gray", ":material/event_busy:"), "triggered": ("violet", ":material/notifications_active:")}
+MON_BADGE = {"scheduled": ("blue", ":material/schedule:"), "monitoring": ("green", ":material/radar:"),
+             "triggered": ("violet", ":material/notifications_active:"), "expired": ("gray", ":material/event_busy:"),
+             "paused": ("orange", ":material/pause_circle:")}
+TA_EXAMPLES = [T("Buy 100 NABIL shares if the price reaches Rs. 400 between November 10 and December 30, 2026."),
+               T("Sell all my NABIL shares if the price reaches Rs. 600 anytime in 2027."),
+               T("Buy 50 UPPER if the price falls to Rs. 180 or below before 31 January 2027.")]
+TA_VIEWS = {"new": T("New instruction"), "review": T("Review drafts"), "manage": T("Monitoring"),
+            "triggers": T("Triggers and logs"), "paper": T("Paper trading"), "tms": T("TMS orders (manual)"), "automation": T("Automation"), "history": T("History and audit trail")}
+
+
+def _ta_badge(status: str) -> None:
+    color, icon = TA_STATUS[status]
+    st.badge(T(ta.STATUS_NAMES[status]), icon=icon, color=color)
+
+
+def _ta_example() -> None:
+    pick = st.session_state.get("ta_example")
+    if pick is not None:
+        st.session_state["ta_text"] = TA_EXAMPLES[pick]
+        st.session_state["ta_example"] = None
+
+
+def _ta_goto(view: str, sel: str | None = None) -> None:
+    """Switch section on the next run (safe to call after the section control has been drawn)."""
+    st.session_state["ta_next_view"] = view
+    if sel:
+        st.session_state["ta_next_sel"] = sel
+
+
+def _ta_blank() -> None:
+    new_id = ta.create_draft(db, {"start_date": ta.today_npt().isoformat()}, "", "manual")
+    st.session_state.update(ta_view="review", ta_sel=new_id)
+
+
+def _ta_act(action: str, instruction_id: str) -> None:
+    """Button callback for pause / resume / reopen / cancel / copy. Refusals are shown at the top."""
+    try:
+        if action == "pause":
+            ta.pause(db, instruction_id)
+            flash(T("Instruction {id} is paused.").format(id=instruction_id), ":material/pause_circle:")
+        elif action == "resume":
+            ta.resume(db, instruction_id)
+            flash(T("Instruction {id} is active again. No order has been placed.").format(id=instruction_id),
+                  ":material/play_circle:")
+        elif action == "edit":
+            ta.reopen_for_edit(db, instruction_id)
+            st.session_state.update(ta_view="review", ta_sel=instruction_id)
+            flash(T("Instruction {id} is back to draft. It stays inactive until you confirm it again.").format(
+                id=instruction_id), ":material/edit_note:")
+        elif action == "cancel":
+            ta.cancel(db, instruction_id, st.session_state.get(f"ta_reason_{instruction_id}") or "")
+            flash(T("Instruction {id} is cancelled. This cannot be undone.").format(id=instruction_id),
+                  ":material/cancel:")
+        elif action == "copy":
+            new_id = ta.copy_as_new(db, instruction_id)
+            st.session_state.update(ta_view="review", ta_sel=new_id)
+            flash(T("Copied to new draft {id}. Review and confirm it.").format(id=new_id), ":material/content_copy:")
+    except ta.InstructionError as e:
+        st.session_state["ta_problem"] = e.text(ui)
+
+
+def _ta_cancel_button(instruction_id: str, label: str) -> None:
+    """Cancel needs a second click inside a popover (and is final)."""
+    with st.popover(label, icon=":material/cancel:", type="tertiary", key=f"ta_cxl_{instruction_id}"):
+        st.caption(T("Cancelling is final. The instruction stays in the history but can never become active again."))
+        st.text_input(T("Reason (optional)"), key=f"ta_reason_{instruction_id}", max_chars=200)
+        st.button(T("Yes, cancel it"), type="primary", key=f"ta_cxl_go_{instruction_id}",
+                  on_click=_ta_act, args=("cancel", instruction_id))
+
+
+def _ta_interpret(text: str) -> None:
+    try:
+        with st.spinner(T("Asking Claude to read your instruction...")):
+            res = ta.parse_instructions(text, ta.today_npt(), API_KEY, model)
+    except ai.AIUnavailable as e:
+        ai_error(e, "ta")
+        st.caption(T("Nothing was saved. You can still enter the instruction yourself with Start a blank instruction."))
+        return
+    if not res.drafts:
+        st.info(md_escape(res.note) if res.note else T("Nothing was saved."), title=T("No buy or sell instruction found"),
+                icon=ICONS["info"])
+        return
+    ids = [ta.create_draft(db, d.fields, text, "claude", d.raw, d.assumptions, d.issues) for d in res.drafts]
+    flash(T("Drafts saved: {n}. Review and confirm each one before it becomes active.").format(n=ui.num(len(ids), "d")),
+          ":material/edit_note:")
+    st.session_state["ta_clear_text"] = True
+    _ta_goto("review", ids[0])
+    st.rerun()
+
+
+def _ta_new(ctx) -> None:
+    if st.session_state.pop("ta_clear_text", False):
+        st.session_state["ta_text"] = ""
+    with card(key="ta_new"):
+        card_head(T("Describe the instruction"), ":material/edit:")
+        st.pills(T("Examples"), list(range(len(TA_EXAMPLES))), format_func=lambda i: TA_EXAMPLES[i],
+                 key="ta_example", on_change=_ta_example, help=T("One click copies the example into the box."))
+        text = st.text_area(T("Your instruction (English or Nepali)"), key="ta_text", max_chars=ta.MAX_TEXT,
+                            placeholder=T("e.g. Buy 100 NABIL if the price falls to Rs. 400 or below by 30 December 2026"))
+        with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+            go_ = st.button(T("Interpret with Claude"), type="primary", icon=ICONS["ai"], key="ta_go",
+                            disabled=not text.strip() or not API_KEY)
+            st.button(T("Start a blank instruction"), icon=":material/add:", key="ta_blank", on_click=_ta_blank,
+                      help=T("Fill in every field yourself. Works without an API key."))
+        if API_KEY:
+            ai_send_note(T("Interpret with Claude"), T("Then only your sentence and today's date are sent - not your holdings or prices."))
+        else:
+            ai_off_notice(full=False)
+        st.caption(ICONS["computed"] + " " + T("Claude only reads your words. Python checks every field, never guesses whether \"reaches\" means rising or falling, and saves the result as a draft for you to review."))
+    if go_:
+        _ta_interpret(text)
+
+
+def _ta_review(drafts: pd.DataFrame, ctx) -> None:
+    if drafts.empty:
+        empty_state(T("No drafts to review"),
+                    T("Describe an instruction or start a blank one under New instruction."), ":material/edit_note:",
+                    key="ta_nodraft")
+        return
+    ids = list(drafts["id"])
+    if st.session_state.get("ta_sel") not in ids:
+        st.session_state["ta_sel"] = ids[0]
+    if len(ids) > 1:
+        rows = {r["id"]: r for r in drafts.to_dict("records")}
+        st.selectbox(T("Draft to review ({n})").format(n=ui.num(len(ids), "d")), ids, key="ta_sel",
+                     format_func=lambda i: f"{i} · {ta.summary(ta.fields_of(rows[i]), ui)}")
+    _ta_review_form(ta.get(db, st.session_state["ta_sel"]), ctx)
+
+
+def _ta_created_notes(instruction_id: str) -> list[str]:
+    ev = db.instruction_events(instruction_id)
+    created = ev[ev["event"] == "created"]
+    if created.empty:
+        return []
+    try:
+        return list(json.loads(created["details"].iloc[0]).get("assumptions") or [])
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def _ta_review_form(row: dict, ctx) -> None:
+    f = ta.fields_of(row)
+    issues = ta.review_issues(row, f, ctx)
+    errs, warns = ta.errors(issues), ta.warnings(issues)
+    iid, k = row["id"], f"{row['id']}_{row['version']}"
+    with card(key=f"ta_rev_{iid}"):
+        with card_head(T("Review {id}").format(id=iid), ":material/fact_check:"):
+            with st.container(horizontal=True, gap="small", width="content"):
+                _ta_badge("draft")
+                st.badge(T("Read by Claude") if row["parsed_by"] == "claude" else T("Entered by you"),
+                         icon=ICONS["ai"] if row["parsed_by"] == "claude" else ":material/person:",
+                         color="violet" if row["parsed_by"] == "claude" else "blue")
+        if row.get("source_text"):
+            st.caption(T("You wrote:") + " “" + md_escape(row["source_text"]) + "”")
+        notes = _ta_created_notes(iid)
+        if notes:
+            st.caption(ICONS["ai"] + " " + T("Claude noted:") + " " + md_escape("; ".join(notes)))
+        with st.form(key=f"ta_form_{k}", border=False, enter_to_submit=False):
+            c1, c2 = st.columns(2, vertical_alignment="bottom")
+            with c1:
+                sym = st.text_input(T("Stock symbol"), value=f["symbol"] or "", max_chars=12, placeholder="NABIL",
+                                    key=f"ta_sym_{k}")
+            with c2:
+                side = seg(T("Trade"), list(ta.SIDES), default=f["side"], format_func=SIDE_LABEL.get, key=f"ta_side_{k}")
+            c3, c4 = st.columns(2, vertical_alignment="bottom")
+            with c3:
+                mode = seg(T("Quantity"), list(ta.QTY_MODES), default=f["qty_mode"], required=True, key=f"ta_mode_{k}",
+                           format_func={"fixed": T("Number of units"), "all": T("All units I hold (sell only)")}.get)
+            with c4:
+                qty = st.number_input(T("Units"), min_value=1, max_value=ta.MAX_UNITS, step=1, value=f["quantity"],
+                                      key=f"ta_qty_{k}", help=T("Whole units. Not used when All units is chosen: the number is decided from your holdings at the moment of any future execution."))
+            c5, c6 = st.columns(2, vertical_alignment="bottom")
+            with c5:
+                op = seg(T("Condition"), list(ta.OPERATORS), default=f["operator"], key=f"ta_op_{k}",
+                         format_func={"<=": T("Price at or below"), ">=": T("Price at or above")}.get,
+                         help=T("Required. Words like \"reaches\" or \"hits\" do not say whether the price must rise or fall, so the app always asks."))
+            with c6:
+                price = st.number_input(T("Target price (Rs.)"), min_value=0.01, max_value=ta.MAX_PRICE, step=0.1,
+                                        format="%.2f", value=f["target_price"], key=f"ta_price_{k}")
+            c7, c8 = st.columns(2)
+            with c7:
+                start = st.date_input(T("Start date (Nepal time)"), value=date.fromisoformat(f["start_date"]) if f["start_date"] else None,
+                                      format="YYYY-MM-DD", key=f"ta_start_{k}")
+            with c8:
+                expiry = st.date_input(T("Expiry date (Nepal time, inclusive)"),
+                                       value=date.fromisoformat(f["expiry_date"]) if f["expiry_date"] else None,
+                                       format="YYYY-MM-DD", key=f"ta_exp_{k}")
+            st.subheader(T("What you are confirming"), anchor=False)
+            st.markdown("**" + md_escape(ta.summary(f, ui)) + "**")
+            if f["qty_mode"] == "all" and f["symbol"]:
+                st.caption(T("You hold {n} {sym} units now. The number sold would be worked out from your holdings at that moment, not today.").format(
+                    n=fmt_units(ctx.held.get(f["symbol"], 0.0)), sym=f["symbol"]))
+            if errs:
+                st.error("\n".join(f"- {md_escape(e.text(ui))}" for e in errs), title=T("Fix these before activating"),
+                         icon=ICONS["error"])
+            if warns:
+                st.markdown(ICONS["warning"] + " **" + T("Check and tick each warning") + "**")
+                for w in warns:
+                    st.checkbox(w.text(ui), key=f"ta_ack_{k}_{w.key}")
+            st.checkbox(T("I have read the summary. Activating starts condition monitoring only: no order is ever placed in this version."),
+                        key=f"ta_ok_{k}")
+            with st.container(horizontal=True, gap="small"):
+                save = st.form_submit_button(T("Save changes"), icon=":material/save:")
+                act = st.form_submit_button(T("Activate"), type="primary", icon=ICONS["done"], disabled=bool(errs),
+                                            help=T("Save your changes first. Activate unlocks when there are no problems left."))
+        if errs:
+            st.caption(T("Change the fields above and press Save changes; Python checks them again."))
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            _ta_cancel_button(iid, T("Cancel draft"))
+    if not (save or act):
+        return
+    new = {"symbol": sym, "side": side, "qty_mode": mode, "quantity": None if mode == "all" else qty, "operator": op,
+           "target_price": price, "start_date": start.isoformat() if start else None,
+           "expiry_date": expiry.isoformat() if expiry else None}
+    try:
+        ta.save_edits(db, iid, new)
+    except ta.InstructionError as e:
+        st.error(e.text(ui), icon=ICONS["error"])
+        return
+    changed = int(ta.get(db, iid)["version"]) != int(row["version"])
+    if save or changed:
+        flash(T("Changes saved. Check the summary and warnings, then press Activate.") if changed and act
+              else T("Draft {id} saved.").format(id=iid), ":material/save:")
+        st.rerun()
+    if not st.session_state.get(f"ta_ok_{k}"):
+        st.error(T("Tick \"I have read the summary\" to activate."), icon=ICONS["error"])
+        return
+    acks = {w.key for w in warns if st.session_state.get(f"ta_ack_{k}_{w.key}")}
+    try:
+        ta.confirm(db, iid, acks)
+    except ta.InstructionError as e:
+        st.error(e.text(ui) + "".join(f"\n- {md_escape(i.text(ui))}" for i in e.issues), icon=ICONS["error"])
+        return
+    flash(T("Instruction {id} is active. This is a record only - no order has been placed.").format(id=iid),
+          ":material/play_circle:")
+    _ta_goto("manage")
+    st.rerun()
+
+
+def _ta_monitor_block(r: dict, live: dict) -> None:
+    """Latest price, target, distance, progress, state and last check for one instruction (no network)."""
+    snap, mon = live["snaps"].get(r["symbol"]), live["mon"].get(r["id"])
+    a = monitor.assess(r, snap, live["now"], mon)
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        if a["state"] in MON_BADGE:
+            color, icon = MON_BADGE[a["state"]]
+            st.badge(T(monitor.STATE_NAMES[a["state"]]), icon=icon, color=color)
+        if a["reason"] in monitor.STALE_REASONS:
+            st.badge(T("Waiting for fresh prices"), icon=":material/hourglass_top:", color="orange")
+        elif a["reason"] == "met":
+            st.badge(T("Condition met now"), icon=":material/check_circle:", color="violet")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        _stat(T("Latest price"), npr(a["ltp"], 2) if a["ltp"] is not None else "—")
+    with c2:
+        _stat(T("Target price"), npr(r["target_price"], 2))
+    with c3:
+        _stat(T("Distance to target"), pct(a["distance_pct"]) if a["distance_pct"] is not None else "—",
+              help=T("How far the latest price must move to reach the target: minus means it must fall, plus means it must rise."))
+    if a["progress"] is not None:
+        base = a["baseline"] if a["baseline"] is not None else a["ltp"]
+        st.progress(a["progress"], text=T("Progress from {b} (first fresh price after confirmation) to the target").format(
+            b=npr(base, 2)))
+    if snap:
+        st.caption(":material/database: " + T("{src} · market date **{md}** · downloaded {dl}").format(
+            src=snap.get("source"), md=ui.date(a["market_date"]) if a["market_date"] else "—", dl=to_npt(snap.get("fetched_at"))))
+    st.caption(md_escape(ta.render(monitor.REASONS[a["reason"]], a["params"], ui)))
+    st.caption(T("Last checked {t}").format(t=to_npt(mon["last_checked_at"])) if mon else T("Not checked yet."))
+
+
+def _ta_trigger_lines(r: dict) -> None:
+    t = db.triggers()
+    t = t[t["instruction_id"] == r["id"]]
+    if t.empty:
+        return
+    x = t.iloc[0]
+    st.markdown(ICONS["done"] + " " + T("Condition met at {p} (market date {md}, {src}). Detected {t}. No order was placed.").format(
+        p=npr(x["market_price"], 2), md=ui.date(x["market_date"]), src=x["price_source"], t=to_npt(x["detected_at"])))
+    if int(x["conflict"]):
+        st.warning(T("A buy and a sell for {sym} were met in the same check ({ids}). Both are flagged as conflicting.").format(
+            sym=x["symbol"], ids=x["conflict_with"]), icon=ICONS["warning"])
+
+
+def _ta_card(r: dict, ctx, live: dict | None = None) -> None:
+    f = ta.fields_of(r)
+    with card(key=f"ta_card_{r['id']}", gap="xsmall"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            _ta_badge(r["status"])
+            st.caption(f"**{r['id']}** · " + T("updated {t}").format(t=to_npt(r["status_at"])), width="content")
+        st.markdown("**" + md_escape(ta.summary(f, ui)) + "**")
+        if r["status"] == "triggered":
+            _ta_trigger_lines(r)
+        if r["status"] in ta.LIVE_STATUSES:
+            st.caption(T("Confirmed {t}. Watched against downloaded prices; no order is ever sent.").format(t=to_npt(r["confirmed_at"])))
+            if live is not None:
+                _ta_monitor_block(r, live)
+            if f["qty_mode"] == "all":
+                st.caption(T("You hold {n} {sym} units now; the number would be decided at the moment of execution.").format(
+                    n=fmt_units(ctx.held.get(f["symbol"], 0.0)), sym=f["symbol"]))
+            for w in ta.warnings(ta.validate(f, ctx, r["id"])):
+                if w.code not in ("condition_met_now", "start_past"):
+                    st.caption(ICONS["warning"] + " " + md_escape(w.text(ui)))
+        with st.container(horizontal=True, gap="small"):
+            if r["status"] == "active":
+                st.button(T("Pause"), icon=":material/pause:", type="tertiary", key=f"ta_pause_{r['id']}",
+                          on_click=_ta_act, args=("pause", r["id"]))
+            if r["status"] == "paused":
+                st.button(T("Resume"), icon=":material/play_arrow:", type="tertiary", key=f"ta_resume_{r['id']}",
+                          on_click=_ta_act, args=("resume", r["id"]))
+            if r["status"] in ta.LIVE_STATUSES:
+                st.button(T("Edit"), icon=":material/edit:", type="tertiary", key=f"ta_edit_{r['id']}",
+                          on_click=_ta_act, args=("edit", r["id"]),
+                          help=T("Moves it back to draft. It stays inactive until you confirm it again."))
+                _ta_cancel_button(r["id"], T("Cancel"))
+            st.button(T("Copy as new"), icon=":material/content_copy:", type="tertiary", key=f"ta_copy_{r['id']}",
+                      on_click=_ta_act, args=("copy", r["id"]))
+
+
+def _ta_check_now() -> None:
+    """Button callback: one check of every active instruction on the SAVED prices (no download, no Claude)."""
+    res = monitor.run_check(db, "manual")
+    for t in res["new_triggers"]:
+        flash(T("Condition met: {id} ({sym}). No order was placed.").format(id=t["instruction_id"], sym=t["symbol"]),
+              ":material/notifications_active:")
+    for o in (res.get("paper") or {}).get("orders", []):
+        flash(T("Paper trading ({id}): {result}").format(id=o.get("instruction_id", "—"),
+                                                          result=_pp_reason(o["reason"], o.get("params"))),
+              ":material/science:")
+    if res["status"] != "ok":
+        st.session_state["ta_problem"] = T("The condition check did not finish: {msg}").format(msg=res["message"])
+    elif not res["new_triggers"]:
+        flash(T("Check finished: {n} checked, {t} triggered, {e} expired.").format(
+            n=ui.num(res["checked"], "d"), t=ui.num(0, "d"), e=ui.num(res["expired"], "d")), ":material/radar:")
+
+
+def _ta_save_notify() -> None:
+    db.set_setting(monitor.NOTIFY_KEY, "1" if st.session_state.get("ta_notify") else "0")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _orders_task_status() -> dict:
+    return alerts.task_status(monitor.TASK_NAME)
+
+
+def _ta_monitor_card() -> None:
+    with card(key="ta_mon"):
+        with card_head(T("Condition monitoring"), ":material/radar:"):
+            st.button(T("Check conditions now"), icon=":material/play_arrow:", type="primary", key="ta_check",
+                      on_click=_ta_check_now, help=T("Checks every active instruction against the saved prices now. Press Refresh prices first for the latest."))
+        last = db.last_monitor_run()
+        if last:
+            st.caption(T("Last check {t} ({how}): {status}").format(
+                t=to_npt(last["started_at"]), how=T(last["trigger"].capitalize()),
+                status=T(monitor.RUN_STATUS.get(last["status"], last["status"]))) + " · " + md_escape(last["message"] or ""))
+        else:
+            st.caption(T("No check has run yet. Press Check conditions now."))
+        info = db.last_fetch_info()
+        reason, params = monitor.freshness(info, datetime.now(timezone.utc)) if info else ("no_price", {})
+        if reason is None:
+            st.caption(ICONS["done"] + " " + T("Saved prices are fresh enough to trigger (market date {md}, latest session).").format(
+                md=ui.date(info["market_as_of"])))
+        else:
+            st.caption(ICONS["warning"] + " " + md_escape(ta.render(monitor.REASONS[reason], {"symbol": "—", **params}, ui)))
+        st.caption(T("A condition counts only with a fresh price: the source's market date must be the latest NEPSE session (Nepal time), downloaded after you confirmed, and during trading hours at most 20 minutes old."))
+        st.toggle(T("Windows notification when a condition is met (background script)"), key="ta_notify",
+                  value=db.get_setting(monitor.NOTIFY_KEY, "1") == "1", on_change=_ta_save_notify)
+        exp = st.expander(T("Background monitoring (Windows Task Scheduler)"), icon=":material/schedule:",
+                          key="ta_auto", on_change="rerun")
+        with exp:
+            if exp.open:
+                stt = _orders_task_status()
+                st.caption(T("Task \"{name}\": {state}").format(name=monitor.TASK_NAME, state=T(stt["state"].capitalize())))
+                st.caption(T("The app never creates or changes scheduled tasks. To run checks every 5 minutes during NEPSE hours, review this command and run it in PowerShell yourself (it is separate from the alerts task):"))
+                st.code(alerts.live_task_command(alerts.pythonw_for(sys.executable),
+                                                 str(APP_DIR / "scripts" / "run_conditional_orders.py"),
+                                                 str(db.path), task_name=monitor.TASK_NAME), language="powershell", wrap_lines=True)
+
+
+def _ta_simulator(live_rows: pd.DataFrame) -> None:
+    exp = st.expander(T("Try it with simulated prices and dates (nothing is saved)"), icon=":material/science:",
+                      key="ta_sim", on_change="rerun")
+    with exp:
+        if not exp.open:
+            return
+        active = live_rows[live_rows["status"] == "active"] if not live_rows.empty else live_rows
+        if active.empty:
+            st.caption(T("Activate an instruction first."))
+            return
+        st.caption(T("Runs the real check on a temporary copy of your data with the prices and Nepal date/time you choose. Your instructions, prices and history are not changed and no notification is sent."))
+        syms = sorted(set(active["symbol"]))
+        day0 = monitor.next_trading_days(ta.today_npt(), 1)[0]
+        with st.form("ta_sim_form", border=False):
+            c1, c2 = st.columns(2)
+            with c1:
+                d = st.date_input(T("Simulated market date (Nepal time)"), value=day0, format="YYYY-MM-DD", key="ta_sim_date")
+            with c2:
+                tm = st.time_input(T("Simulated time (Nepal time)"), value=datetime.strptime("13:00", "%H:%M").time(),
+                                   key="ta_sim_time", step=900)
+            cols = st.columns(min(4, len(syms)))
+            px = {}
+            for i, sym in enumerate(syms):
+                tgt = float(active.loc[active["symbol"] == sym, "target_price"].iloc[0])
+                with cols[i % len(cols)]:
+                    px[sym] = st.number_input(T("{sym} price (Rs.)").format(sym=sym), min_value=0.01,
+                                              value=float(LTP.get(sym, tgt)), step=1.0, format="%.2f", key=f"ta_sim_{sym}")
+            go_sim = st.form_submit_button(T("Run simulated check"), icon=":material/play_arrow:", type="primary")
+        if not go_sim:
+            return
+        now = monitor.at_npt(d, tm.hour, tm.minute)
+        out = monitor.simulate(db, px, now, d)
+        st.caption(T("Simulated: {when} Nepal time, market date {md}. {n} would trigger.").format(
+            when=ui.digits(ta.npt_iso(now)[:16].replace("T", " ")), md=ui.date(d),
+            n=ui.num(len(out["run"]["new_triggers"]), "d")))
+        conflicts = {t["instruction_id"] for t in out["run"]["new_triggers"] if t["conflict"]}
+        view = pd.DataFrame([{
+            "id": r["id"], "summary": ta.summary(r["fields"], ui),
+            "result": (T("Would trigger") + (" · " + T("conflict") if r["id"] in conflicts else "")) if r["status"] == "triggered"
+            else T(monitor.STATE_NAMES.get(r["state"], r["state"])),
+            "why": ta.render(monitor.REASONS.get(r["reason"], r["reason"]), {"symbol": r["fields"]["symbol"], **r["params"]}, ui),
+            "distance": pct(r["distance_pct"]) if r["distance_pct"] is not None else "—"} for r in out["rows"]])
+        st.dataframe(view, hide_index=True, width="stretch", alt=T("Simulated check"),
+                     column_config={"id": T("Instruction"), "summary": T("Instruction terms"), "result": T("Result"),
+                                    "why": T("Why"), "distance": T("Distance to target")})
+        for o in (out["run"].get("paper") or {}).get("orders", []):
+            st.caption(":material/science: " + T("Paper trading ({id}): {result}").format(
+                id=o.get("instruction_id", "—"), result=_pp_reason(o["reason"], o.get("params"))))
+
+
+def _ta_triggers() -> None:
+    st.subheader(T("Trigger history"), anchor=False)
+    st.caption(T("Each line is a condition seen in market data. None of them is an order."))
+    t = db.triggers()
+    if t.empty:
+        st.caption(T("No condition has been met yet."))
+    else:
+        cond = lambda o, p: f"{T(ta.SUMMARY_WORDS[o])} {npr(p, 2)}"  # noqa: E731
+        view = pd.DataFrame({
+            "detected": [to_npt(x) for x in t["detected_at"]], "instruction": t["instruction_id"], "symbol": t["symbol"],
+            "trade": [SIDE_LABEL[s] for s in t["side"]],
+            "condition": [cond(o, p) for o, p in zip(t["operator"], t["target_price"])],
+            "price": [npr(x, 2) for x in t["market_price"]], "market_date": [ui.date(x) for x in t["market_date"]],
+            "source": t["price_source"], "downloaded": [to_npt(x) for x in t["downloaded_at"]],
+            "flags": [", ".join(f for f, on in ((T("simulated"), s), (T("conflict"), c)) if on)
+                      for s, c in zip(t["simulated"], t["conflict"])]})
+        st.dataframe(view, hide_index=True, width="stretch", alt=T("Trigger history"),
+                     column_config={"detected": T("Detected"), "instruction": T("Instruction"), "symbol": T("Symbol"),
+                                    "trade": T("Trade"), "condition": T("Condition"), "price": T("Market price"),
+                                    "market_date": T("Market date (source)"), "source": T("Source"),
+                                    "downloaded": T("Downloaded"), "flags": T("Flags")})
+    st.subheader(T("Monitoring log"), anchor=False)
+    runs = db.monitor_runs()
+    if runs.empty:
+        st.caption(T("No check has run yet. Press Check conditions now."))
+        return
+    view = pd.DataFrame({
+        "started": [to_npt(x) for x in runs["started_at"]], "how": [T(x.capitalize()) for x in runs["trigger"]],
+        "status": [T(monitor.RUN_STATUS.get(x, x)) for x in runs["status"]],
+        "checked": runs["checked"], "triggered": runs["triggered"], "expired": runs["expired"],
+        "market_date": [ui.date(x) if x else "—" for x in runs["market_date"]], "message": runs["message"]})
+    st.dataframe(view, hide_index=True, width="stretch", alt=T("Monitoring log"),
+                 column_config={"started": T("Started"), "how": T("Run by"), "status": T("Status"),
+                                "checked": T("Checked"), "triggered": T("Triggered"), "expired": T("Expired"),
+                                "market_date": T("Market date (source)"), "message": st.column_config.TextColumn(T("Message"), width="large")})
+
+
+def _ta_audit(rows: pd.DataFrame) -> None:
+    st.subheader(T("Audit trail"), anchor=False)
+    st.caption(T("Every change is recorded here and can't be edited or deleted. Times are Nepal time."))
+    ev = db.instruction_events()
+    if ev.empty:
+        st.caption(T("Nothing recorded yet."))
+        return
+    choice = st.selectbox(T("Instruction"), ["*"] + list(rows["id"]), key="ta_audit_sel",
+                          format_func=lambda i: T("All instructions") if i == "*" else i)
+    if choice != "*":
+        ev = ev[ev["instruction_id"] == choice]
+    name = lambda s: T(ta.STATUS_NAMES[s]) if isinstance(s, str) and s in ta.STATUS_NAMES else "—"  # noqa: E731
+    view = pd.DataFrame({
+        "at": [ui.digits(str(a)[:19].replace("T", " ")) + " NPT" for a in ev["at"]],
+        "instruction": ev["instruction_id"],
+        "event": [T(ta.EVENT_NAMES.get(e, e)) for e in ev["event"]],
+        "change": [f"{name(a)} → {name(b)}" for a, b in zip(ev["from_status"], ev["to_status"])],
+        "by": [T("System") if a == "system" else T("You") for a in ev["actor"]],
+        "details": ev["details"]}).iloc[::-1]
+    st.dataframe(view, hide_index=True, width="stretch", alt=T("Audit trail"),
+                 column_config={"at": st.column_config.TextColumn(T("Time"), width=design.DATETIME_COL_PX + 40),
+                                "instruction": T("Instruction"), "event": T("Event"), "change": T("Status"),
+                                "by": T("By"), "details": st.column_config.TextColumn(T("Details (JSON)"), width="large")})
+    st.download_button(T("Download audit trail (CSV)"), _csv(ev), "instruction_audit.csv", "text/csv",
+                       icon=ICONS["download"], type="tertiary", key="ta_audit_dl")
+
+
+# ------------------------------------------------------------ Phase 3: paper trading (virtual money)
+def _pp_do(action: str, arg=None) -> None:
+    """Button / toggle callback for the paper account. Refusals are shown at the top of the page."""
+    try:
+        if action == "enable":
+            on = bool(st.session_state.get("pp_enabled"))
+            paper.set_enabled(db, on)
+            flash(T("Paper trading is on. Authorized instructions are executed with virtual money.") if on
+                  else T("Paper trading is off. Nothing is executed."), ":material/toggle_on:" if on else ":material/toggle_off:")
+        elif action == "halt":
+            paper.emergency_stop(db, arg)
+            flash(T("Emergency stop is on. No simulated trade runs, including sells.") if arg
+                  else T("Emergency stop released."), ":material/emergency_home:")
+        elif action == "authorize":
+            paper.authorize(db, arg)
+            flash(T("Instruction {id} is authorized for paper execution (this confirmed version only).").format(id=arg),
+                  ":material/verified_user:")
+        elif action == "revoke":
+            paper.revoke(db, arg)
+            flash(T("Paper authorization withdrawn for {id}.").format(id=arg), ":material/remove_moderator:")
+        elif action == "limits":
+            paper.set_limits(db, {k: st.session_state.get(f"pp_lim_{k}") for k in paper.DEFAULT_LIMITS})
+            flash(T("Risk limits saved."), ":material/tune:")
+        elif action == "reset":
+            paper.reset(db, st.session_state.get("pp_capital"), st.session_state.get("pp_reset_word") or "")
+            st.session_state["pp_reset_word"] = ""
+            flash(T("A new virtual account was opened. The old one is kept read-only in the log."), ":material/restart_alt:")
+    except paper.PaperError as e:
+        st.session_state["ta_problem"] = e.text(ui)
+
+
+def _pp_reason(code: str, params) -> str:
+    return paper.render_reason(code, params, ui)
+
+
+def _ta_paper(rows: pd.DataFrame) -> None:
+    acct = paper.account(db)
+    s = paper.summary(db, acct, prices)
+    st.info(T("Virtual money only. When an AUTHORIZED instruction is triggered by a fresh price, a simulated trade is recorded in this separate virtual account. Your real holdings, cash and transactions are never changed, and nothing is sent to a broker.")
+            + "\n\n" + T(paper.FILL_NOTE) + " " + T(paper.SETTLEMENT_NOTE),
+            title=T("Paper trading - simulated, not real orders"), icon=":material/science:")
+    # ---- controls
+    with card(key="pp_controls"):
+        with card_head(T("Paper account"), ":material/account_balance:"):
+            if s["halted"]:
+                st.badge(T("Emergency stop on"), icon=":material/emergency_home:", color="red")
+            st.badge(T("On") if s["enabled"] else T("Off"), color="green" if s["enabled"] and not s["halted"] else "gray")
+        st.caption(T("Account #{n} opened {t}.").format(n=acct["id"], t=to_npt(acct["created_at"])))
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.toggle(T("Execute authorized instructions automatically (paper)"), key="pp_enabled", value=s["enabled"],
+                      on_change=_pp_do, args=("enable",),
+                      help=T("Off by default. Even when on, only instructions you authorized below are executed."))
+            if s["halted"]:
+                st.button(T("Release emergency stop"), icon=":material/lock_open:", key="pp_release",
+                          on_click=_pp_do, args=("halt", False))
+            else:
+                st.button(T("Emergency stop"), icon=":material/emergency_home:", type="primary", key="pp_halt",
+                          on_click=_pp_do, args=("halt", True),
+                          help=T("Stops every automatic simulated execution at once, buys and sells."))
+    # ---- figures (all computed in nepse/paper.py)
+    money = lambda x: npr(x, 2)  # noqa: E731
+    with kpi_row("paper_a"):
+        kpi(T("Starting capital"), money(s["starting_capital"]))
+        kpi(T("Available cash"), money(s["cash"]))
+        kpi(T("Holdings value"), money(s["holdings_value"]), help=T("Virtual units x latest saved LTP. Stocks without a price are excluded."))
+        kpi(T("Total value"), money(s["total_value"]), help=T("Available cash + holdings value."))
+        kpi(T("Portfolio return"), pct(s["return_pct"]) if s["return_pct"] is not None else "—",
+            help=T("(Total value - starting capital) / starting capital. Not shown while a holding has no price."))
+    with kpi_row("paper_b"):
+        kpi(T("Realized P/L"), npr(s["realized_pl"], 2, sign=True), help=T("From completed virtual sells, after fees, before estimated CGT."))
+        kpi(T("Realized after est. CGT"), npr(s["realized_net"], 2, sign=True), help=T("Realized P/L minus the estimated CGT taken from cash at each sale."))
+        kpi(T("Unrealized P/L"), npr(s["unrealized_pl"], 2, sign=True), help=T("Open virtual holdings at the latest saved LTP minus their FIFO cost. Not realized; shown separately from realized P/L."))
+        kpi(T("Unrealized losses"), npr(s["unrealized_losses"], 2), help=T("Sum of the holdings currently below their FIFO cost."))
+        kpi(T("Fees paid"), money(s["fees_paid"]))
+    if s["unpriced"]:
+        st.warning(T("No price found for: {syms}. These are excluded from market value and P/L totals (we never guess a price). Check the symbol spelling.").format(
+            syms=", ".join(s["unpriced"])), icon=ICONS["warning"])
+    # ---- authorizations
+    st.subheader(T("Authorize instructions for paper execution"), anchor=False)
+    st.caption(T("Confirming an instruction does not authorize it. Authorization covers only the confirmed version; any edit needs a new authorization. Triggers recorded before the authorization are never executed."))
+    active = rows[rows["status"] == "active"] if not rows.empty else rows
+    if active.empty:
+        st.caption(T("No active instruction. Confirm one first."))
+    for r in active.to_dict("records"):
+        ok = paper.authorization(db, r["id"], r["confirmed_version"])
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute", gap="small"):
+            st.caption(f"**{r['id']}** · " + md_escape(ta.summary(ta.fields_of(r), ui)), width="stretch")
+            if ok:
+                st.badge(T("Authorized"), icon=":material/verified_user:", color="green")
+                st.button(T("Withdraw"), key=f"pp_rev_{r['id']}", type="tertiary", on_click=_pp_do, args=("revoke", r["id"]))
+            else:
+                st.button(T("Authorize paper execution"), key=f"pp_auth_{r['id']}", icon=":material/verified_user:",
+                          on_click=_pp_do, args=("authorize", r["id"]))
+    # ---- holdings
+    st.subheader(T("Virtual holdings"), anchor=False)
+    v = s["valued"]
+    if v.empty:
+        st.caption(T("No virtual holdings yet."))
+    else:
+        st.dataframe(pd.DataFrame({
+            "symbol": v["symbol"], "units": [fmt_units(x) for x in v["units"]],
+            "cost": [money(x) for x in v["cost_basis"]], "avg": [money(x) for x in v["avg_cost"]],
+            "ltp": [money(x) for x in v["ltp"]], "value": [money(x) for x in v["market_value"]],
+            "upl": [npr(x, 2, sign=True) for x in v["unrealized_pl"]],
+            "upct": [pct(x) if pd.notna(x) else "—" for x in v["unrealized_pct"]]}),
+            hide_index=True, width="stretch", alt=T("Virtual holdings"),
+            column_config={"symbol": T("Symbol"), "units": T("Units"),
+                           "cost": st.column_config.TextColumn(T("FIFO cost basis"), help=T("Cost of the remaining FIFO lots, buy fees included. Used for P/L and CGT.")),
+                           "avg": st.column_config.TextColumn(T("Average holding cost"), help=T("FIFO cost basis / units. Display only; sales take the oldest lots first.")),
+                           "ltp": T("LTP"), "value": T("Market value"), "upl": T("Unrealized P/L"), "upct": T("Unrealized %")})
+    # ---- orders and transactions
+    st.subheader(T("Simulated orders and transactions"), anchor=False)
+    o = paper.orders(db, acct["id"])
+    if o.empty:
+        st.caption(T("No simulated order yet."))
+    else:
+        st.dataframe(pd.DataFrame({
+            "at": [to_npt(x) for x in o["created_at"]], "instruction": o["instruction_id"],
+            "trade": [SIDE_LABEL[x] for x in o["side"]], "symbol": o["symbol"],
+            "status": [T(paper.ORDER_STATUS[x]) for x in o["status"]],
+            "units": [fmt_units(x) if pd.notna(x) else "—" for x in o["units"]],
+            "price": [money(x) for x in o["price"]], "amount": [money(x) for x in o["amount"]],
+            "fees": [money(x) for x in o["fees"]], "cgt": [money(x) for x in o["est_cgt"]],
+            "cash": [npr(x, 2, sign=True) for x in o["cash_change"]], "after": [money(x) for x in o["cash_after"]],
+            "why": [_pp_reason(c, p) for c, p in zip(o["reason"], o["reason_params"])],
+            "evidence": [f"{ui.date(d)} · {src}" + (" · " + T("simulated") if sim else "")
+                         for d, src, sim in zip(o["market_date"], o["price_source"], o["simulated_prices"])]}),
+            hide_index=True, width="stretch", alt=T("Simulated orders"),
+            column_config={"at": T("Time"), "instruction": T("Instruction"), "trade": T("Trade"), "symbol": T("Symbol"),
+                           "status": T("Status"), "units": T("Units"),
+                           "price": st.column_config.TextColumn(T("Simulated price"), help=T(paper.FILL_NOTE)),
+                           "amount": T("Amount"), "fees": T("Fees"), "cgt": T("Est. CGT"), "cash": T("Cash change"),
+                           "after": T("Cash after"), "why": st.column_config.TextColumn(T("Result"), width="large"),
+                           "evidence": T("Trigger evidence (market date · source)")})
+        st.download_button(T("Download simulated orders (CSV)"), _csv(o), "paper_orders.csv", "text/csv",
+                           icon=ICONS["download"], type="tertiary", key="pp_orders_dl")
+    # ---- fees and tax
+    st.subheader(T("Fees and tax breakdown"), anchor=False)
+    f = o[o["status"] == "filled"] if not o.empty else o
+    with kpi_row("paper_fees"):
+        kpi(T("Broker commission"), money(f["commission"].sum() if not f.empty else 0))
+        kpi(T("SEBON fee"), money(f["sebon_fee"].sum() if not f.empty else 0))
+        kpi(T("DP charge"), money(f["dp_charge"].sum() if not f.empty else 0))
+        kpi(T("Est. CGT"), money(s["est_cgt"]))
+    st.caption(T(fees.RATES_NOTE) + " " + T(tax.CGT_NOTE))
+    rz = s["realized"]
+    if not rz.empty:
+        st.dataframe(pd.DataFrame({
+            "date": [ui.date(x) for x in rz["date"]], "symbol": rz["symbol"], "units": [fmt_units(x) for x in rz["units"]],
+            "proceeds": [money(x) for x in rz["proceeds"]], "cost": [money(x) for x in rz["cost_basis"]],
+            "pl": [npr(x, 2, sign=True) for x in rz["realized_pl"]], "cgt": [money(x) for x in rz["est_cgt"]],
+            "net": [npr(x, 2, sign=True) for x in rz["net_realized_pl"]], "period": [T(x) for x in rz["rate_period"]]}),
+            hide_index=True, width="stretch", alt=T("Realized virtual sales"),
+            column_config={"date": T("Date"), "symbol": T("Symbol"), "units": T("Units"),
+                           "proceeds": T("Proceeds after fees"), "cost": T("FIFO cost basis"), "pl": T("Realized P/L"),
+                           "cgt": T("Est. CGT"), "net": T("Realized after est. CGT"), "period": T("CGT rate period")})
+    # ---- risk settings
+    st.subheader(T("Risk settings"), anchor=False)
+    st.caption(T("Daily figures use the Nepal date. The daily loss is the realized loss after fees and estimated CGT of today's virtual sells; when it reaches the limit, new buys are refused for the day and sells are still allowed."))
+    with st.form("pp_limits", border=False):
+        cols = st.columns(2)
+        for i, (k, label) in enumerate(paper.LIMIT_NAMES.items()):
+            with cols[i % 2]:
+                st.number_input(T(label), min_value=0.01, max_value=100.0 if k == "max_alloc_pct" else 1e9,
+                                value=float(acct[k]), step=1.0 if k == "max_alloc_pct" else 1000.0, format="%.2f",
+                                key=f"pp_lim_{k}")
+        st.form_submit_button(T("Save risk limits"), icon=":material/save:", on_click=_pp_do, args=("limits",))
+    st.caption(T("Today's realized P/L after fees and est. CGT: {x}").format(x=npr(s["realized_today"], 2, sign=True)))
+    # ---- execution log
+    st.subheader(T("Execution log"), anchor=False)
+    ev = paper.events(db)
+    if ev.empty:
+        st.caption(T("Nothing recorded yet."))
+    else:
+        st.dataframe(pd.DataFrame({
+            "at": [ui.digits(str(a)[:19].replace("T", " ")) + " NPT" for a in ev["at"]], "account": ev["account_id"],
+            "event": [T(paper.EVENT_NAMES.get(e, e)) for e in ev["event"]],
+            "by": [T("System") if a == "system" else T("You") for a in ev["actor"]], "details": ev["details"]}),
+            hide_index=True, width="stretch", alt=T("Execution log"),
+            column_config={"at": T("Time"), "account": T("Account"), "event": T("Event"), "by": T("By"),
+                           "details": st.column_config.TextColumn(T("Details (JSON)"), width="large")})
+    # ---- reset
+    with st.popover(T("Reset account"), icon=":material/restart_alt:", type="tertiary", key="pp_reset_pop"):
+        st.caption(T("Closes this virtual account (kept read-only with its full history) and opens a new one, turned off. Authorizations stay. Your real portfolio is not affected."))
+        st.number_input(T("Starting capital (Rs.)"), min_value=paper.MIN_CAPITAL, max_value=paper.MAX_CAPITAL,
+                        value=float(paper.DEFAULT_CAPITAL), step=10_000.0, format="%.2f", key="pp_capital")
+        st.text_input(T("Type RESET to confirm"), key="pp_reset_word")
+        st.button(T("Reset virtual account"), icon=":material/restart_alt:", type="primary", key="pp_reset",
+                  on_click=_pp_do, args=("reset",))
+
+
+# ------------------------------------------------------------ Phase 4: manual TMS order preparation (real money)
+TMS_CHECK_ICON = {"ok": ":material/check_circle:", "warning": ":material/warning:", "error": ":material/cancel:",
+                  "info": ":material/info:"}
+TMS_REACH_COLOR = {"reachable": "green", "not_checked": "gray", "http_error": "orange", "timeout": "orange",
+                   "unreachable": "red", "tls_error": "red", "blocked": "red"}
+TMS_SESSION_COLOR = {"unknown": "gray", "logged_in": "blue", "logged_out": "orange", "expired": "orange"}
+
+
+def _tms_do(action: str, arg=None) -> None:
+    """Callbacks for the TMS section. Nothing here talks to TMS except an anonymous reachability request."""
+    try:
+        if action == "open":
+            ok = tms.open_tms(db)
+            flash(T("TMS opened in your default browser. Log in there yourself.") if ok
+                  else T("Your browser could not be opened. Copy the TMS address instead."), ":material/open_in_new:")
+        elif action == "check":
+            r = tms.check_reachability(db)
+            flash(T(tms.REACH_NAMES[r["state"]]), ":material/lan:")
+        elif action == "session":
+            tms.set_session(db, st.session_state.get("tms_session_sel") or "unknown")
+        elif action == "url":
+            tms.set_url(db, st.session_state.get("tms_url_in") or "")
+            flash(T("TMS address saved."), ":material/link:")
+        elif action == "halt":
+            tms.set_halt(db, arg)
+            flash(T("Emergency stop is on: order previews cannot be prepared or confirmed.") if arg
+                  else T("Emergency stop released."), ":material/emergency_home:")
+        elif action == "prepare":
+            pid = tms.prepare(db, arg)
+            flash(T("Order preview #{id} prepared. Review it below - nothing was sent to TMS.").format(id=pid),
+                  ":material/fact_check:")
+        elif action == "review":
+            acks = [k for k in tms.CHECKLIST if st.session_state.get(f"tms_ack_{arg}_{k}")]
+            tms.confirm_review(db, arg, acks)
+            flash(T("Preview #{id} re-checked and confirmed. Enter it yourself in TMS.").format(id=arg), ":material/task_alt:")
+        elif action == "entered":
+            tms.mark_entered(db, arg, st.session_state.get(f"tms_ref_{arg}") or "")
+            flash(T("Preview #{id} marked as entered by you. This is not broker confirmation.").format(id=arg),
+                  ":material/edit_note:")
+        elif action == "cancel":
+            tms.cancel(db, arg)
+            flash(T("Preview #{id} cancelled.").format(id=arg), ":material/cancel:")
+    except tms.TmsError as e:
+        reasons = "".join("\n- " + tms.render_check(c, ui) for c in e.issues)
+        st.session_state["ta_problem"] = e.text(ui) + reasons
+
+
+def _tms_checks(checks) -> None:
+    for c in (json.loads(checks) if isinstance(checks, str) else checks):
+        st.caption(TMS_CHECK_ICON[c["level"]] + " " + md_escape(tms.render_check(c, ui)))
+
+
+def _tms_card(p: dict) -> None:
+    with card(key=f"tms_card_{p['id']}", gap="xsmall"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.badge(T(tms.STATUS_NAMES[p["status"]]), color="blue" if p["status"] == "reviewed" else "orange")
+            if p["demo"]:
+                st.badge(T("Demo - not actionable"), icon=":material/science:", color="violet")
+            st.caption(f"**#{p['id']}** · {p['instruction_id']} v{p['instruction_version']} · "
+                       + T("valid on {d}").format(d=ui.date(p["valid_on"])), width="content")
+        st.markdown(f"**{SIDE_LABEL[p['side']]} {fmt_units(p['quantity'])} {p['symbol']}** · "
+                    + T("limit price {p}").format(p=npr(p["limit_price"], 2)))
+        st.dataframe(pd.DataFrame({"item": [T("Symbol"), T("Transaction type"), T("Quantity"), T("Limit price (your target)"),
+                                            T("Latest saved price"), T("Transaction value"), T("Broker commission"),
+                                            T("SEBON fee"), T("DP charge"), T("Estimated charges"),
+                                            T("Recorded holding (your trades, not your broker)")],
+                                   "value": [p["symbol"], SIDE_LABEL[p["side"]], fmt_units(p["quantity"]), npr(p["limit_price"], 2),
+                                             f"{npr(p['ltp'], 2)} · {p['price_source']} · {ui.date(p['market_date'])}",
+                                             npr(p["amount"], 2), npr(p["commission"], 2), npr(p["sebon_fee"], 2),
+                                             npr(p["dp_charge"], 2), npr(p["fees"], 2),
+                                             fmt_units(p["recorded_holding"]) if pd.notna(p["recorded_holding"]) else "—"]}),
+                     hide_index=True, width="stretch", alt=T("Order preview"),
+                     column_config={"item": T("Item"), "value": T("Value")})
+        st.caption(ICONS["warning"] + " " + T(fees.RATES_NOTE) + " " + T("Capital gains tax is not included in a preview."))
+        with st.expander(T("Validation results"), icon=":material/rule:"):
+            _tms_checks(p["checks"])
+        if p["status"] == "prepared":
+            st.caption(T("Before confirming, the app re-checks the price, condition, quantity, holdings, conflicts and the emergency stop."))
+            for k, text in tms.CHECKLIST.items():
+                st.checkbox(T(text), key=f"tms_ack_{p['id']}_{k}")
+            with st.container(horizontal=True, gap="small"):
+                st.button(T("Re-check and confirm review"), icon=":material/task_alt:", type="primary",
+                          key=f"tms_rev_{p['id']}", on_click=_tms_do, args=("review", int(p["id"])))
+                st.button(T("Cancel"), icon=":material/cancel:", type="tertiary", key=f"tms_cxl_{p['id']}",
+                          on_click=_tms_do, args=("cancel", int(p["id"])))
+        elif p["status"] == "reviewed":
+            text = tms.order_text(p, ui)
+            if text:
+                st.caption(":material/content_copy: **" + T("Copy order details") + "** - "
+                           + T("use the copy icon, then enter each value yourself in TMS."))
+                st.code(text, language=None, wrap_lines=True)
+                with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+                    st.button(T("Open TMS"), icon=":material/open_in_new:", key=f"tms_open_{p['id']}",
+                              on_click=_tms_do, args=("open",))
+                    with st.popover(T("I entered this order in TMS"), icon=":material/edit_note:", key=f"tms_entpop_{p['id']}"):
+                        st.caption(T("Records only that YOU say you entered it. It is not proof of submission or execution, and no portfolio transaction is created - record the real trade from your broker's contract note."))
+                        st.text_input(T("TMS order number (optional, a note only)"), key=f"tms_ref_{p['id']}", max_chars=30)
+                        st.button(T("Mark as entered by me"), type="primary", key=f"tms_ent_{p['id']}",
+                                  on_click=_tms_do, args=("entered", int(p["id"])))
+            else:
+                st.caption(T("Demonstration preview: no order details to copy and it can never be marked as entered."))
+            st.button(T("Cancel"), icon=":material/cancel:", type="tertiary", key=f"tms_cxl_{p['id']}",
+                      on_click=_tms_do, args=("cancel", int(p["id"])))
+
+
+def _ta_tms() -> None:
+    demo = tms.is_demo(db)
+    tms.expire_due(db)
+    st.error(T(tms.REGULATORY_NOTE) + "\n\n" + T("Paper trading is separate: a simulated trade never becomes a real order preview."),
+             title=T("Real money - you enter and submit every order yourself"), icon=":material/gpp_maybe:")
+    if demo:
+        st.info(T("This is the isolated TMS demonstration database. Its previews use simulated prices and are not actionable."),
+                icon=":material/science:")
+    # ---- connection: reachability is not login
+    url = tms.get_url(db)
+    reach, sess = tms.last_reachability(db), tms.session(db)
+    with card(key="tms_conn"):
+        with card_head(T("TMS connection"), ":material/lan:"):
+            if tms.halted(db):
+                st.badge(T("Emergency stop on"), icon=":material/emergency_home:", color="red")
+        st.caption(T("Broker website: {url}").format(url=url))
+        with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+            st.badge(T(tms.REACH_NAMES[reach["state"]]), icon=":material/public:", color=TMS_REACH_COLOR[reach["state"]])
+            st.badge(T(tms.SESSION_NAMES[sess["state"]]), icon=":material/person:", color=TMS_SESSION_COLOR[sess["state"]])
+        st.caption(T("Website reachability and your login are different things: a reachable website does not mean you are logged in. The app never sees your login."))
+        st.caption(ICONS["info"] + " " + ta.render(tms.RECOVERY[reach["state"]], {"code": reach.get("http_status") or "—"}, ui)
+                   + (" · " + T("Checked {t}").format(t=ui.digits(str(reach["at"])[:16].replace("T", " ")) + " NPT") if reach.get("at") else ""))
+        st.caption(T(tms.SESSION_HELP[sess["state"]]))
+        with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+            st.button(T("Open TMS"), icon=":material/open_in_new:", type="primary", key="tms_open", on_click=_tms_do,
+                      args=("open",), help=T("Opens the approved broker address in your default browser. Log in there yourself."))
+            st.button(T("Check website"), icon=":material/lan:", key="tms_check", on_click=_tms_do, args=("check",),
+                      help=T("One anonymous request: no login, no cookies. It cannot tell whether you are logged in."))
+            st.selectbox(T("Your TMS login (as you see it)"), list(tms.SESSION_NAMES), key="tms_session_sel",
+                         index=list(tms.SESSION_NAMES).index(sess["state"]), format_func=lambda s: T(tms.SESSION_NAMES[s]),
+                         on_change=_tms_do, args=("session",))
+        with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+            if tms.halted(db):
+                st.button(T("Release emergency stop"), icon=":material/lock_open:", key="tms_release",
+                          on_click=_tms_do, args=("halt", False))
+            else:
+                st.button(T("Emergency stop"), icon=":material/emergency_home:", key="tms_halt", on_click=_tms_do,
+                          args=("halt", True), help=T("Blocks preparing and confirming every order preview."))
+            with st.popover(T("TMS address"), icon=":material/link:", type="tertiary", key="tms_url_pop"):
+                st.caption(T("Only HTTPS addresses under {domains} are allowed.").format(domains=", ".join(tms.APPROVED_DOMAINS)))
+                st.text_input(T("TMS address"), value=url, key="tms_url_in")
+                st.button(T("Save address"), key="tms_url_save", on_click=_tms_do, args=("url",))
+    # ---- triggers that can be prepared
+    st.subheader(T("Conditions met today - ready to prepare"), anchor=False)
+    st.caption(T("Only triggers from the current NEPSE session can be prepared, once each. Paper-trading fills are never used."))
+    ready = tms.triggers_ready(db)
+    if ready.empty:
+        st.caption(T("No trigger from the current session is waiting. Triggers appear after Check conditions now finds a met condition on fresh prices."))
+    for t in ready.to_dict("records"):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute", gap="small"):
+            qty = fmt_units(t["quantity"]) if t["quantity"] else T("all units held")
+            st.caption(f"**{t['instruction_id']}** · {SIDE_LABEL[t['side']]} {qty} {t['symbol']} · "
+                       + T(ta.SUMMARY_WORDS[t["operator"]]) + f" {npr(t['target_price'], 2)} · "
+                       + T("price {p}, market date {d}").format(p=npr(t["market_price"], 2), d=ui.date(t["market_date"])),
+                       width="stretch")
+            st.button(T("Prepare order preview"), icon=":material/fact_check:", key=f"tms_prep_{t['id']}",
+                      on_click=_tms_do, args=("prepare", int(t["id"])))
+    # ---- pending previews
+    st.subheader(T("Pending order previews"), anchor=False)
+    pend = tms.preparations(db, list(tms.OPEN_STATUSES))
+    if pend.empty:
+        st.caption(T("No pending order preview."))
+    else:
+        with st.grid(2, min_column_width=360, gap="small"):
+            for p in pend.to_dict("records"):
+                _tms_card(p)
+    # ---- history and audit
+    st.subheader(T("Order preparation history"), anchor=False)
+    allp = tms.preparations(db)
+    if allp.empty:
+        st.caption(T("Nothing prepared yet."))
+    else:
+        st.dataframe(pd.DataFrame({
+            "id": allp["id"], "at": [ui.digits(str(a)[:16].replace("T", " ")) + " NPT" for a in allp["created_at"]],
+            "instruction": [f"{i} v{v}" for i, v in zip(allp["instruction_id"], allp["instruction_version"])],
+            "trade": [SIDE_LABEL[s] for s in allp["side"]], "symbol": allp["symbol"],
+            "qty": [fmt_units(q) for q in allp["quantity"]], "price": [npr(x, 2) for x in allp["limit_price"]],
+            "value": [npr(x, 2) for x in allp["amount"]], "fees": [npr(x, 2) for x in allp["fees"]],
+            "status": [T(tms.STATUS_NAMES[s]) + (" · " + T("demo") if d else "") for s, d in zip(allp["status"], allp["demo"])],
+            "ref": [r or "—" for r in allp["order_ref"]]}),
+            hide_index=True, width="stretch", alt=T("Order preparation history"),
+            column_config={"id": T("Preview"), "at": T("Prepared"), "instruction": T("Instruction"), "trade": T("Trade"),
+                           "symbol": T("Symbol"), "qty": T("Quantity"), "price": T("Limit price"), "value": T("Transaction value"),
+                           "fees": T("Estimated charges"), "status": T("Status"),
+                           "ref": st.column_config.TextColumn(T("TMS order number (your note)"), help=T(tms.NOT_EVIDENCE))})
+    ev = tms.events(db)
+    with st.expander(T("TMS audit trail"), icon=":material/history:"):
+        if ev.empty:
+            st.caption(T("Nothing recorded yet."))
+        else:
+            st.dataframe(pd.DataFrame({
+                "at": [ui.digits(str(a)[:19].replace("T", " ")) + " NPT" for a in ev["at"]],
+                "preview": [f"#{int(x)}" if pd.notna(x) else "—" for x in ev["preparation_id"]],
+                "event": [T(tms.EVENT_NAMES.get(e, e)) for e in ev["event"]],
+                "by": [T("System") if a == "system" else T("You") for a in ev["actor"]], "details": ev["details"]}),
+                hide_index=True, width="stretch", alt=T("TMS audit trail"),
+                column_config={"at": T("Time"), "preview": T("Preview"), "event": T("Event"), "by": T("By"),
+                               "details": st.column_config.TextColumn(T("Details (JSON)"), width="large")})
+    with st.expander(T("Why orders are entered manually (sources)"), icon=":material/gavel:"):
+        for r in tms.RESEARCH:
+            st.markdown(f"- **{r['date']}** · [{r['source']}]({r['url']}) - {T(r['finding'])}")
+        st.caption(T("Checked on 30 Nov 2026. Rules can change: check SEBON and NEPSE notices and your broker's terms."))
+
+
+# ------------------------------------------------------------ Phase 5: background agent (Automation status)
+AGENT_STATE_COLOR = {"paused": "orange", "checking": "blue", "active": "green", "stale": "orange", "never": "gray"}
+
+
+def _yn(v) -> str:
+    return T("Unknown") if v is None else (T("Yes") if v else T("No"))
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _agent_task(expected: dict | None) -> dict:
+    return agent.task_info(expected)
+
+
+def _agent_do(action: str) -> None:
+    if action == "pause":
+        agent.set_paused(db, bool(st.session_state.get("agent_pause")))
+    elif action == "interval":
+        db.set_setting(monitor.INTERVAL_KEY, str(st.session_state.get("agent_interval") or alerts.DEFAULT_INTERVAL))
+    elif action == "notify":
+        db.set_setting(monitor.NOTIFY_KEY, "1" if st.session_state.get("agent_notify") else "0")
+    elif action == "details":
+        db.set_setting(agent.DETAILS_KEY, "1" if st.session_state.get("agent_details") else "0")
+    elif action == "closed":
+        raw = [x.strip() for x in (st.session_state.get("agent_closed") or "").replace("\n", ",").split(",") if x.strip()]
+        kept = agent.set_closed_dates(db, raw)
+        if len(kept) != len(set(raw)):
+            st.session_state["ta_problem"] = T("Some closure dates were not valid (use YYYY-MM-DD) and were ignored.")
+
+
+def _when(dt_or_iso) -> str:
+    if not dt_or_iso:
+        return "—"
+    v = dt_or_iso if isinstance(dt_or_iso, str) else ta.npt_iso(dt_or_iso)
+    return to_npt(v)
+
+
+def _ta_automation() -> None:
+    s = agent.status(db)
+    try:
+        cmds = agent.task_commands(sys.executable, APP_DIR, db.path)
+    except ValueError:
+        cmds = None
+    task = _agent_task({"script": cmds["script"], "db": cmds["db"]} if cmds else None)
+    st.info(T("The background agent runs from Windows Task Scheduler, without this app, Claude Code or the Claude API. It executes only paper trades you authorized, never opens or uses TMS, and never places a real order."),
+            title=T("Background monitoring"), icon=":material/schedule:")
+    hb = s["heartbeat"] or {}
+    with card(key="agent_status"):
+        with card_head(T("Background agent"), ":material/smart_toy:"):
+            st.badge(T(agent.AGENT_STATES[s["state"]]), color=AGENT_STATE_COLOR[s["state"]])
+        st.caption(T("Status comes only from evidence: the heartbeat each run writes, the checks it logs, the process lock and Windows Task Scheduler. Nothing is shown as running without it."))
+        last, ok = s["last_attempt"], s["last_success"]
+        st.dataframe(pd.DataFrame({"item": [T("Last heartbeat"), T("Last attempted check"), T("Last completed check"),
+                                            T("Last successful price download"), T("Next expected check"),
+                                            T("Monitoring interval")],
+                                   "value": [(_when(hb.get("at")) + " · " + T(agent.HEARTBEAT_STATES.get(hb.get("state"), hb.get("state") or "")))
+                                             if hb else "—",
+                                             (_when(last["started_at"]) + " · " + T(monitor.RUN_STATUS.get(last["status"], last["status"]))) if last else "—",
+                                             _when(ok["started_at"]) if ok else "—",
+                                             _when(s["last_download"]) if s["last_download"] else "—",
+                                             _when(s["next_check"]) if s["next_check"] else (T("Paused") if s["paused"] else "—"),
+                                             T("Every {n} minutes").format(n=ui.num(s["interval"], "d"))]}),
+                     hide_index=True, width="stretch", alt=T("Background agent"),
+                     column_config={"item": T("Item"), "value": T("Value")})
+        st.caption(T("Evidence, each checked separately:"))
+        with st.container(horizontal=True, gap="small"):
+            st.badge(T("Task installed: {v}").format(v=_yn(task.get("installed"))), color="green" if task.get("installed") else "gray")
+            st.badge(T("Task enabled: {v}").format(v=_yn(task.get("enabled"))), color="green" if task.get("enabled") else "gray")
+            st.badge(T("Points to this project and database: {v}").format(v=_yn(task.get("points_here"))),
+                     color="green" if task.get("points_here") else ("red" if task.get("points_here") is False else "gray"))
+            st.badge(T("Recent activity: {v}").format(v=_yn(s["state"] in ("active", "checking"))),
+                     color="green" if s["state"] in ("active", "checking") else "gray")
+            st.badge(T("Process running now: {v}").format(v=_yn(s["process_running"])), color="blue" if s["process_running"] else "gray")
+        if task.get("installed") and task.get("points_here") is False:
+            st.warning(T("A task with this name exists but runs a different script or database (for example the Downloads copy). Review it before relying on it."),
+                       icon=ICONS["warning"])
+        if task.get("installed"):
+            st.caption(T("Windows: last run {r}, result {c}, next run {n} (computer's local time).").format(
+                r=task.get("last_run") or "—", c=task.get("last_result") or "—", n=task.get("next_run") or "—"))
+    with card(key="agent_controls"):
+        with card_head(T("Automation controls"), ":material/tune:"):
+            pass
+        with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+            st.toggle(T("Pause background monitoring"), key="agent_pause", value=s["paused"], on_change=_agent_do, args=("pause",),
+                      help=T("Master pause: the agent only writes a heartbeat. Separate from the paper and TMS emergency stops."))
+            st.selectbox(T("Monitoring interval"), list(alerts.INTERVALS), key="agent_interval",
+                         index=list(alerts.INTERVALS).index(s["interval"]), format_func=lambda n: T("Every {n} minutes").format(n=ui.num(n, "d")),
+                         on_change=_agent_do, args=("interval",))
+        with st.container(horizontal=True, gap="small"):
+            st.toggle(T("Windows notifications"), key="agent_notify", value=s["notify_on"], on_change=_agent_do, args=("notify",))
+            st.toggle(T("Show stock names and amounts in notifications"), key="agent_details", value=s["details_on"],
+                      on_change=_agent_do, args=("details",),
+                      help=T("Off: notifications only say that something happened. Details stay in the app."))
+        st.text_input(T("NEPSE closure dates (YYYY-MM-DD, comma separated)"), value=", ".join(s["closed_dates"]),
+                      key="agent_closed", on_change=_agent_do, args=("closed",),
+                      help=T("The agent skips checks on these dates. They never make older prices count as fresh."))
+    # ---- market and stops
+    sched = T("Open") if s["schedule_open"] else T("Closed")
+    st.caption(":material/calendar_month: " + T("Schedule (Sun-Thu 11:00-15:00 Nepal time, not confirmed by the exchange): {state}.").format(state=sched)
+               + " " + (T("Today's market date has been received from the price source, so trading today is confirmed by data.")
+                        if s["exchange_confirmed_today"] else T("No price download for today's market date yet, so trading today is not confirmed.")))
+    if s["closed_today"]:
+        st.caption(ICONS["info"] + " " + T("Today is on your closure list: the agent does not check today."))
+    with st.container(horizontal=True, gap="small"):
+        st.badge(T("Paper emergency stop: {v}").format(v=T("On") if s["paper_halted"] else T("Off")), color="red" if s["paper_halted"] else "gray")
+        st.badge(T("TMS emergency stop: {v}").format(v=T("On") if s["tms_halted"] else T("Off")), color="red" if s["tms_halted"] else "gray")
+    with kpi_row("agent"):
+        kpi(T("Active"), ui.num(s["active_instructions"], "d"))
+        kpi(T("Triggered today"), ui.num(s["triggers_today"], "d"))
+        kpi(T("Paper trades filled"), ui.num(s["paper_filled"], "d"))
+        kpi(T("Paper trades rejected"), ui.num(s["paper_rejected"], "d"))
+        kpi(T("Monitoring errors (24 h)"), ui.num(s["errors_24h"], "d"))
+    # ---- notification history and recovery log
+    st.subheader(T("Notification history"), anchor=False)
+    st.caption(T("\"Accepted by Windows\" means Windows took the request; the app cannot confirm it was displayed or read."))
+    nh = agent.notifications(db)
+    if nh.empty:
+        st.caption(T("No notification yet."))
+    else:
+        st.dataframe(pd.DataFrame({
+            "at": [_when(x) for x in nh["created_at"]], "kind": [T(agent.NOTE_KINDS.get(k, k)) for k in nh["kind"]],
+            "status": [T(agent.NOTE_STATUS[x]) for x in nh["status"]], "attempts": nh["attempts"],
+            "title": nh["title"], "body": nh["body"], "detail": nh["detail"]}),
+            hide_index=True, width="stretch", alt=T("Notification history"),
+            column_config={"at": T("Time"), "kind": T("Kind"), "status": T("Status"), "attempts": T("Attempts"),
+                           "title": T("Title"), "body": st.column_config.TextColumn(T("Message"), width="large"),
+                           "detail": T("Detail")})
+    runs = db.monitor_runs(200)
+    bad = runs[runs["status"].isin(["failed", "interrupted"])] if not runs.empty else runs
+    ev = agent.events(db)
+    with st.expander(T("Monitoring errors and recovery log"), icon=":material/build:"):
+        if bad.empty and ev.empty:
+            st.caption(T("Nothing recorded yet."))
+        if not bad.empty:
+            st.dataframe(pd.DataFrame({"at": [_when(x) for x in bad["started_at"]],
+                                       "status": [T(monitor.RUN_STATUS.get(x, x)) for x in bad["status"]],
+                                       "message": bad["message"]}),
+                         hide_index=True, width="stretch", alt=T("Monitoring errors"),
+                         column_config={"at": T("Started"), "status": T("Status"),
+                                        "message": st.column_config.TextColumn(T("Message"), width="large")})
+        if not ev.empty:
+            st.dataframe(pd.DataFrame({"at": [_when(x) for x in ev["at"]], "event": ev["event"], "details": ev["details"]}),
+                         hide_index=True, width="stretch", alt=T("Recovery log"),
+                         column_config={"at": T("Time"), "event": T("Event"), "details": T("Details (JSON)")})
+    with st.expander(T("Windows Task Scheduler commands (review, then run them yourself)"), icon=":material/terminal:"):
+        if cmds is None:
+            st.caption(T("This database is a demonstration or Downloads copy, so no scheduled-task command is generated for it."))
+        else:
+            st.caption(T("The app never runs these. They use this project's folder, this Python and this database. Existing tasks are not changed by them."))
+            for k, label in (("install", T("Install")), ("status", T("Status")), ("run", T("Run now")), ("disable", T("Disable")),
+                             ("enable", T("Enable")), ("remove", T("Remove"))):
+                st.caption("**" + label + "**")
+                st.code(cmds[k], language="powershell", wrap_lines=True)
+
+
+def page_trading_agent():
+    page_header(T("Trading agent"), ":material/smart_toy:",
+                T("Write conditional buy or sell instructions in plain words. Claude reads them, Python checks every detail, and you confirm."),
+                show_prices=False)
+    st.warning(T("Active instructions are checked against downloaded market prices, and you are told when a condition is met. Nothing is sent to a broker (TMS), no order is placed and no money moves. \"Triggered\" means the condition was seen in market data - it does not mean an order was submitted."),
+               title=T("Monitoring only - no orders are placed"), icon=":material/shield:")
+    try:
+        expired = ta.expire_due(db)
+    except sqlite3.Error:
+        expired = 0
+    if expired:
+        st.info(T("{n} instructions passed their expiry date (Nepal time) and are now expired.").format(n=ui.num(expired, "d")),
+                icon=":material/event_busy:")
+    rows = db.instructions()
+    ctx = ta.build_context(db)
+    count = lambda *s: int(rows["status"].isin(s).sum()) if not rows.empty else 0  # noqa: E731
+    with kpi_row("trading"):
+        kpi(T("Drafts"), ui.num(count("draft"), "d"), help=T("Saved but not confirmed. Drafts never apply."))
+        kpi(T("Active"), ui.num(count("active"), "d"), help=T("Confirmed by you and watched against downloaded prices. No orders are placed."))
+        kpi(T("Paused"), ui.num(count("paused"), "d"))
+        kpi(T("Triggered"), ui.num(count("triggered"), "d"), help=T("The condition was seen in market data. No order was placed."))
+        kpi(T("Closed"), ui.num(count("cancelled", "expired"), "d"), help=T("Cancelled or expired. These can never become active again."))
+    if st.session_state.get("ta_problem"):
+        st.error(st.session_state.pop("ta_problem"), icon=ICONS["error"])
+    if "ta_next_view" in st.session_state:
+        st.session_state["ta_view"] = st.session_state.pop("ta_next_view")
+    if "ta_next_sel" in st.session_state:
+        st.session_state["ta_sel"] = st.session_state.pop("ta_next_sel")
+    st.session_state.setdefault("ta_view", "review" if count("draft") else "new")
+    view = seg(T("Section"), list(TA_VIEWS), required=True, key="ta_view", label_visibility="collapsed",
+               format_func=lambda v: TA_VIEWS[v] + (f" ({ui.num(count('draft'), 'd')})" if v == "review" and count("draft") else ""))
+    if view == "new":
+        _ta_new(ctx)
+    elif view == "review":
+        _ta_review(rows[rows["status"] == "draft"] if not rows.empty else rows, ctx)
+    elif view == "manage":
+        live = rows[rows["status"].isin(ta.LIVE_STATUSES)] if not rows.empty else rows
+        _ta_monitor_card()
+        if live.empty:
+            empty_state(T("No active or paused instructions"),
+                        T("Confirmed instructions appear here and are watched against downloaded prices. Nothing is ever ordered."),
+                        ":material/play_circle:", key="ta_nolive")
+        else:
+            state = {"snaps": monitor.snapshots(db), "mon": db.monitor_state(), "now": datetime.now(timezone.utc)}
+            with st.grid(2, min_column_width=340, gap="small"):
+                for r in live.to_dict("records"):
+                    _ta_card(r, ctx, state)
+        _ta_simulator(live)
+    elif view == "triggers":
+        _ta_triggers()
+    elif view == "paper":
+        _ta_paper(rows)
+    elif view == "automation":
+        _ta_automation()
+    elif view == "tms":
+        _ta_tms()
+    else:
+        closed = rows[rows["status"].isin(ta.TERMINAL_STATUSES)] if not rows.empty else rows
+        if not closed.empty:
+            st.caption(T("Cancelled, expired and triggered instructions can never become active again. Use Copy as new to start a fresh draft from one."))
+            with st.grid(2, min_column_width=340, gap="small"):
+                for r in closed.to_dict("records"):
+                    _ta_card(r, ctx)
+        _ta_audit(rows)
+    st.caption(T("Educational analysis, not investment advice."))
+
+
 # ============================================================ navigation
-PAGE_DASH = st.Page(page_dashboard, title=T("Dashboard"), icon=":material/dashboard:",
+PAGE_DASH =st.Page(page_dashboard, title=T("Dashboard"), icon=":material/dashboard:",
                     url_path="dashboard", default=True)
 PAGE_HOLD = st.Page(page_holdings, title=T("Holdings & P/L"), icon=":material/account_balance_wallet:",
                     url_path="holdings")
@@ -2919,8 +4533,35 @@ PAGE_REB = st.Page(page_rebalance, title=T("Risk & rebalancing"), icon=":materia
 PAGE_NEWS = st.Page(page_news, title=T("News sentiment"), icon=":material/newspaper:", url_path="news")
 PAGE_STMT = st.Page(page_statements, title=T("Financial statements"), icon=":material/description:", url_path="statements")
 
+try:
+    UNREAD_ALERTS = db.unread_alert_count()
+except sqlite3.Error:   # the sidebar must not fail because of the alerts table
+    UNREAD_ALERTS = 0
 PAGE_SET = st.Page(page_settings, title=T("Settings"), icon=":material/settings:", url_path="settings")
+@st.fragment(run_every=60)
+def _live_alerts() -> None:
+    """Sidebar unread count, re-read every minute (one COUNT query) so alerts from the scheduled task show
+    up without reloading; a toast announces new ones while the app is open."""
+    try:
+        n = db.unread_alert_count()
+    except sqlite3.Error:
+        return
+    seen = st.session_state.get("alerts_seen_unread")
+    if seen is not None and n > seen:
+        new = db.alerts(status=["unread"], limit=min(n - seen, 3))
+        for r in new.itertuples():
+            st.toast(alerts.render(r, ui), icon=ALERT_SEV[r.severity][2], duration="long")
+    st.session_state["alerts_seen_unread"] = n
+    if n:
+        st.page_link(PAGE_ALERTS, label=T("{n} unread alerts").format(n=ui.num(n, "d")),
+                     icon=":material/notifications_active:")
+
+
+PAGE_ALERTS = st.Page(page_alerts, title=T("Portfolio alerts") + (f" ({ui.num(UNREAD_ALERTS, 'd')})" if UNREAD_ALERTS else ""),
+                      icon=":material/notifications:", url_path="alerts")
+PAGE_WEEKLY = st.Page(page_weekly, title=T("Weekly review"), icon=":material/event_note:", url_path="weekly")
 PAGE_REP = st.Page(page_reports, title=T("Reports"), icon=":material/summarize:", url_path="reports")
+PAGE_TRADE = st.Page(page_trading_agent, title=T("Trading agent"), icon=":material/smart_toy:", url_path="trading-agent")
 
 with st.sidebar:   # compact footer under the navigation; page objects exist only from here on
     with card(key="sb_status", gap="xsmall"):
@@ -2929,6 +4570,7 @@ with st.sidebar:   # compact footer under the navigation; page objects exist onl
             st.badge(T("Open") if SESSION["open"] else T("Closed"), color="green" if SESSION["open"] else "gray")
         st.caption(T("{state} · {t} Nepal time").format(state=SESSION_TEXT[SESSION["reason"]],
                                                       t=ui.digits(SESSION["npt"].strftime("%H:%M"))))
+        _live_alerts()
         st.caption((":material/check_circle: " + T("AI ready")) if API_KEY
                    else (":material/key_off: " + T("AI off - no API key")))
     st.caption(T("Educational analysis, not investment advice."))
@@ -2937,5 +4579,6 @@ st.navigation({T("Overview"): [PAGE_DASH],
                T("Portfolio"): [PAGE_HOLD, PAGE_TX, PAGE_WATCH],
                T("Market research"): [PAGE_HIST, PAGE_NEWS],
                T("AI intelligence"): [PAGE_AI, PAGE_ADV, PAGE_STMT],
-               T("Risk management"): [PAGE_REB, PAGE_SCEN],
-               T("Reports and settings"): [PAGE_REP, PAGE_SET]}, expanded=True).run()
+               T("Risk management"): [PAGE_ALERTS, PAGE_REB, PAGE_SCEN],
+               T("Conditional trading"): [PAGE_TRADE],
+               T("Reports and settings"): [PAGE_WEEKLY, PAGE_REP, PAGE_SET]}, expanded=True).run()
